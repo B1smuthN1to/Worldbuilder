@@ -1,0 +1,144 @@
+import { h, render } from 'preact'
+import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
+import { App } from './ui/app'
+import { emblem } from './ui/icons'
+import styles from './ui/style.css' with { type: 'text' }
+import valley from './ui/valley.svg' with { type: 'text' }
+import type { Command, Reply, Result, Snapshot } from './world'
+
+declare const __WB_FONTS__: string
+export function setup(ctx: SpindleFrontendContext) {
+  const tab = ctx.ui.registerDrawerTab({
+    id: 'world',
+    title: 'Worldbuilder',
+    shortName: 'World',
+    iconSvg: emblem,
+    description: 'Build the history, characters and groups in this chat.',
+    keywords: ['lore', 'history', 'characters', 'factions', 'time skip'],
+  })
+  const action = ctx.ui.registerInputBarAction({ id: 'world', label: 'Open Worldbuilder', iconSvg: emblem })
+  const host = document.createElement('div')
+  host.style.cssText = 'height:100%;width:100%;min-height:0;min-width:0;flex:1 1 auto;'
+  const fonts = document.createElement('style')
+  fonts.textContent = typeof __WB_FONTS__ === 'string' ? __WB_FONTS__ : ''
+  host.append(fonts)
+  const root = host.attachShadow({ mode: 'open' })
+  const css = document.createElement('style')
+  css.textContent = `${styles}\n.hero{background-image:url("data:image/svg+xml,${encodeURIComponent(valley)}")}`
+  const mount = document.createElement('div')
+  mount.className = 'mount'
+  root.append(css, mount)
+  tab.root.appendChild(host)
+  const pending = new Map<string, { chat: string; generation: boolean; finish: (r?: Reply) => void }>()
+  const unsubscribe = ctx.onBackendMessage((payload) => {
+    const r = payload as Reply
+    const task = pending.get(r?.request)
+    if (task && task.chat === r.chat) task.finish(r)
+  })
+  function send(chat: string, command: Command): Promise<Result> {
+    const uuid = ctx.uuid
+    if (!uuid || (ctx.host.capabilities['frontend-uuid-v1'] ?? 0) < 1)
+      return Promise.reject(new Error('Update Lumiverse to use frontend UUIDs.'))
+    return new Promise((resolve, reject) => {
+      const request = uuid.v4()
+      const generation = command.type === 'generate'
+      const timer = setTimeout(
+        () => {
+          if (generation) stop(chat, request)
+          pending.get(request)?.finish()
+        },
+        generation ? 160000 : 25000,
+      )
+      pending.set(request, {
+        chat,
+        generation,
+        finish(r) {
+          pending.delete(request)
+          clearTimeout(timer)
+          if (!r) reject(new Error('No response from Worldbuilder. Check extension permissions and reload.'))
+          else if ('error' in r) reject(new Error(r.error))
+          else resolve(r)
+        },
+      })
+      try {
+        ctx.sendToBackend({ request, chat, command })
+      } catch (e) {
+        pending.delete(request)
+        clearTimeout(timer)
+        reject(e)
+      }
+    })
+  }
+  function stop(chat: string, request: string) {
+    try {
+      ctx.sendToBackend({ chat, request, cancel: true })
+    } catch {
+      /* On host unload the backend timeout still bounds the work. */
+    }
+  }
+  const cancel = (chat: string) => {
+    for (const [request, p] of pending) if (p.chat === chat && p.generation) stop(chat, request)
+  }
+  async function connections() {
+    if (!ctx.connections) throw new Error('Connection listing unavailable.')
+    const rows = await ctx.connections.list()
+    const active = ctx.connections.getActive?.()?.activeProfileId
+    return rows.map((p) => ({
+      id: p.id,
+      name: p.name,
+      model: p.model,
+      active: active ? p.id === active : p.is_default,
+    }))
+  }
+  function indicate(s: Snapshot['suggestion']) {
+    tab.setBadge(s ? '✦' : null)
+    action.setLabel(
+      s?.kind === 'skip' ? 'Explore a time skip' : s ? 'Build an opening history' : 'Open Worldbuilder',
+    )
+  }
+  let chat: string | null = null
+  let sequence = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function sync() {
+    const next = ctx.getActiveChat().chatId
+    if (chat !== next) {
+      if (chat) cancel(chat)
+      chat = next
+      indicate(null)
+    }
+    action.setEnabled(!!chat)
+    render(
+      h(App, { key: chat || 'none', chat, sequence: ++sequence, send, connections, cancel, indicate }),
+      mount,
+    )
+  }
+  function refresh() {
+    clearTimeout(timer)
+    timer = setTimeout(sync, 180)
+  }
+  const cleanups = [
+    unsubscribe,
+    action.onClick(() => tab.activate()),
+    tab.onActivate(sync),
+    ctx.events.on('CHAT_SWITCHED', sync),
+    ...[
+      'CHAT_CHANGED',
+      'MESSAGE_SENT',
+      'MESSAGE_EDITED',
+      'MESSAGE_SWIPED',
+      'MESSAGE_DELETED',
+      'GENERATION_ENDED',
+    ].map((event) => ctx.events.on(event, refresh)),
+  ]
+  sync()
+  return () => {
+    clearTimeout(timer)
+    if (chat) cancel(chat)
+    cleanups.forEach((fn) => fn())
+    render(null, mount)
+    for (const p of pending.values()) p.finish()
+    host.remove()
+    action.destroy()
+    tab.destroy()
+  }
+}

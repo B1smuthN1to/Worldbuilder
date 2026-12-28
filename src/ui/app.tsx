@@ -1,0 +1,210 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import type { Action, Command, Entry, Result, Snapshot } from '../world'
+import { IconButton } from './common'
+import { Library, type Filter, type Page } from './library'
+import { Icon } from './icons'
+import { Generator, type Connection } from './generator'
+import { Editor } from './editor'
+import { Settings } from './settings'
+
+type Props = {
+  chat: string | null
+  sequence: number
+  send: (chat: string, command: Command) => Promise<Result>
+  connections: () => Promise<Connection[]>
+  cancel: (chat: string) => void
+  indicate: (s: Snapshot['suggestion']) => void
+}
+type Notice = { message: string; batch?: string }
+export function App({ chat, sequence, send, connections, cancel, indicate }: Props) {
+  const [data, setData] = useState<Snapshot>()
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState<Notice>()
+  const [page, setPage] = useState<Page>('library')
+  const [editing, edit] = useState<Entry>()
+  const [filter, pick] = useState<Filter>('all')
+  const [query, search] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [reload, reset] = useState(0)
+  const main = useRef<HTMLElement>(null)
+  const title = useRef<HTMLHeadingElement>(null)
+  const ticket = useRef(0)
+  const alive = useRef(true)
+  const refreshAfterWrite = useRef(false)
+  useLayoutEffect(
+    () => () => {
+      alive.current = false
+    },
+    [],
+  )
+  useLayoutEffect(() => {
+    main.current?.scrollTo(0, 0)
+    if (page !== 'library') title.current?.focus()
+  }, [page, error])
+  function show(s: Snapshot) {
+    setData(s)
+    indicate(s.suggestion)
+  }
+  useEffect(() => {
+    if (!chat) return
+    if (busy) {
+      refreshAfterWrite.current = true
+      return
+    }
+    const version = ++ticket.current
+    send(chat, { type: 'load' })
+      .then((r) => {
+        if (!alive.current || version !== ticket.current || !('snapshot' in r)) return
+        if (data && data.world.revision !== r.snapshot.world.revision && page !== 'library') {
+          setError('This world has changed. Reload it before trying again.')
+        } else show(r.snapshot)
+      })
+      .catch((e) => {
+        if (alive.current && version === ticket.current) setError(e.message)
+      })
+  }, [sequence, reload])
+  function open(next: Page, entry?: Entry) {
+    setPage(next)
+    edit(entry)
+    setError('')
+    setNotice(undefined)
+  }
+  async function run(action: Action) {
+    if (busy || !chat || !data) return
+    ticket.current++
+    setBusy(true)
+    setError('')
+    setNotice(undefined)
+    try {
+      const result = await send(chat, { ...action, revision: data.world.revision })
+      if (!alive.current || !('snapshot' in result)) return
+      const next = result.snapshot
+      show(next)
+      if (action.type === 'generate' || action.type === 'import') {
+        const count = next.world.entries.length - data.world.entries.length
+        open('library')
+        pick('all')
+        search('')
+        setNotice({
+          message: `${count} ${count === 1 ? 'entry' : 'entries'} added.`,
+          batch: action.type === 'generate' ? next.world.entries[0].batch : undefined,
+        })
+      } else if (page === 'editor') {
+        open('library')
+        search('')
+        if (action.type === 'save' && filter !== 'all') pick(action.entry.category)
+      }
+    } catch (e) {
+      if (alive.current) setError((e as Error).message)
+    } finally {
+      if (alive.current) {
+        setBusy(false)
+        if (refreshAfterWrite.current) {
+          refreshAfterWrite.current = false
+          reset((v) => v + 1)
+        }
+      }
+    }
+  }
+  const home = page === 'library'
+  return (
+    <main ref={main}>
+      {home ? (
+        <header class="hero">
+          <div class="row">
+            <h1 class="grow">Worldbuilder</h1>
+            {data && (
+              <IconButton
+                name="tune"
+                title="Prompt and settings"
+                disabled={busy}
+                click={() => open('settings')}
+              />
+            )}
+          </div>
+          {data && (
+            <span class="chat" title={data.name}>
+              <Icon name="chat" size={14} />
+              <span>{data.name}</span>
+            </span>
+          )}
+        </header>
+      ) : (
+        <header class="bar row">
+          <IconButton name="back" title="Back to world" disabled={busy} click={() => open('library')} />
+          <h2 tabIndex={-1} ref={title}>
+            {page === 'editor'
+              ? editing
+                ? 'Edit entry'
+                : 'Add entry'
+              : page === 'settings'
+                ? 'Prompt & settings'
+                : 'Generate lore'}
+          </h2>
+        </header>
+      )}
+      <div class={`page ${home ? 'home' : ''}`}>
+        {error && (
+          <aside class="row warning" role="alert">
+            <span class="grow">{error}</span>
+            <button
+              class="link"
+              disabled={busy}
+              onClick={() => {
+                open('library')
+                reset((n) => n + 1)
+              }}
+            >
+              Reload
+            </button>
+            {data && <IconButton name="close" title="Dismiss error" click={() => setError('')} />}
+          </aside>
+        )}
+        {data?.warning && <p class="warning">{data.warning}</p>}
+        {notice && (
+          <aside class="row notice" role="status">
+            <Icon name="check" />
+            <b class="grow">{notice.message}</b>
+            {notice.batch && (
+              <button class="link" onClick={() => run({ type: 'undo', batch: notice.batch! })}>
+                Undo batch
+              </button>
+            )}
+            <IconButton name="close" title="Dismiss notice" click={() => setNotice(undefined)} />
+          </aside>
+        )}
+        {!chat ? (
+          <section class="empty">
+            <Icon name="compass" size={38} />
+            <h3>Open a chat to begin</h3>
+            <p>Each conversation has its own history, characters and groups.</p>
+          </section>
+        ) : !data ? (
+          !error && <p role="status">Opening your world…</p>
+        ) : home ? (
+          <Library {...{ data, busy, run, open, filter, pick, query, search }} />
+        ) : page === 'editor' ? (
+          <Editor
+            entry={editing}
+            category={filter === 'all' ? 'history' : filter}
+            busy={busy}
+            save={(entry) => run({ type: 'save', entry, id: editing?.id })}
+            remove={() => editing && run({ type: 'delete', id: editing.id })}
+          />
+        ) : page === 'settings' ? (
+          <Settings {...{ data, run, busy }} />
+        ) : (
+          <Generator
+            {...{ data, busy, connections }}
+            generate={(brief) => run({ type: 'generate', brief })}
+            cancel={() => cancel(chat)}
+            models={async (connection) => {
+              const r = await send(chat, { type: 'models', connection })
+              return 'models' in r ? r.models : []
+            }}
+          />
+        )}
+      </div>
+    </main>
+  )
+}

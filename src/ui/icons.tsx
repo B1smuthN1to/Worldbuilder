@@ -1,0 +1,55 @@
+export const emblem =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5zM12 1v3m0 16v3M1 12h3m16 0h3"/></svg>'
+const paths = {
+  history:
+    'M6 4h12a3 3 0 0 1 3 3v2h-4M6 4a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h12M6 20a3 3 0 0 0 3-3v-1h12v1a3 3 0 0 1-6 0M17 16V7a3 3 0 0 1 3-3M7 9h6M7 12h4',
+  characters: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a7 5 0 0 1 7-5h2a7 5 0 0 1 7 5v2Z',
+  groups: 'M3 21V5m0 1c7-6 11 4 18-1l-3 5 3 5c-7 5-11-5-18 1M1 21h5',
+  all: 'M3 4q5-2 9 1 4-3 9-1v15q-5-2-9 1-4-3-9-1zM12 5v15',
+  magic: 'M10 3c0 6 2 8 8 8-6 0-8 2-8 9 0-7-2-9-8-9 6 0 8-2 8-8Zm9-2v5m-2.5-2.5h5M19 16v6m-3-3h6',
+  add: 'M5 12h14M12 5v14',
+  back: 'm10 5-7 7 7 7M3 12h18',
+  right: 'm9 5 7 7-7 7',
+  tune: 'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h4m4 0h10M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+  close: 'm6 6 12 12M6 18 18 6',
+  pin: 'm15 3 6 6-2 1-5 5-1 5-9-9 5-1 5-5zM8 16l-6 6',
+  edit: 'm4 15 11-11q2-2 4 0l1 1q2 2 0 4L9 20l-6 1zM14 5l5 5',
+  trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  skip: 'M5 3h14M5 21h14M7 3v4q0 3 5 5 5-2 5-5V3M7 21v-4q0-3 5-5 5 2 5 5v4M9 18h6',
+  opening: 'M2 17h20M6 17a6 6 0 0 1 12 0M12 3v4M3 9l2 2m16-2-2 2M5 21h14',
+  scene: 'M4 20 16 8M7 17l1-7 7-7h6v6l-7 7zM14 12h5',
+  check: 'm4 12 5 5L20 6',
+  refresh: 'M20 11a8 8 0 1 0-2 7M20 4v7h-7',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+  upload: 'M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5',
+  chat: 'M20 12a8 8 0 0 1-12 7l-5 2 1-5a8.5 8.5 0 1 1 16-4Z',
+  eye: 'M2 12q10-16 20 0-10 16-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
+  compass: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-4-5-3 7-7 3 3-7zM12 0v4m0 16v4M0 12h4m16 0h4',
+}
+export type IconName = keyof typeof paths
+export function Icon({
+  name,
+  size = 18,
+  filled = false,
+}: {
+  name: IconName
+  size?: number
+  filled?: boolean
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d={paths[name]} />
+    </svg>
+  )
+}
