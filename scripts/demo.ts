@@ -165,6 +165,12 @@ startBackend({
       description: 'A ferrymaker',
       personality: 'Patient',
       scenario: 'The crossing',
+      first_mes: '“Step carefully—the planks still remember the flood.”',
+      mes_example: '<START>\nMara: “Every door remembers which side of the water it came from.”',
+      alternate_greetings: ['She rings the cracked iron bell twice across the fog.'],
+      creator_notes: 'Set in a quiet river valley after a dam collapse.',
+      tags: ['folk-fantasy', 'river-vale'],
+      world_book_ids: ['attached-lore'],
     }),
   },
   connections: {
@@ -173,12 +179,32 @@ startBackend({
     getModels: async () => [{ id: 'alternate', label: 'Alternate writer' }],
   },
   world_books: {
+    getGlobal: async () => [],
+    get: async (id: string) =>
+      id === 'attached-lore' ? { id, name: 'Vale Lorebook', description: 'Attached lore' } : null,
     create: async (input: any) => {
       const book = { id: uuid(), name: input.name, description: input.description || '', entries: [] }
       books.push(book)
       return book
     },
     entries: {
+      list: async (bookId: string) =>
+        bookId === 'attached-lore'
+          ? {
+              data: [
+                {
+                  id: 'wb-demo-1',
+                  comment: 'The Old Bell',
+                  content: 'The bell once hung above the glass dam before the flood.',
+                  key: ['bell', 'flood'],
+                  keysecondary: [],
+                  constant: true,
+                  disabled: false,
+                },
+              ],
+              total: 1,
+            }
+          : { data: [], total: 0 },
       create: async (bookId: string, input: any) => {
         const entry = { id: uuid(), ...input }
         books.find((b) => b.id === bookId)?.entries.push(entry)

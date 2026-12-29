@@ -86,6 +86,12 @@ function fixture() {
         description: 'speaker',
         scenario: 'crossing',
         personality: 'patient',
+        first_mes: 'Hello from the crossing.',
+        mes_example: 'Sara: Watch the tide.',
+        alternate_greetings: [],
+        creator_notes: 'Coastal tone.',
+        tags: ['coastal'],
+        world_book_ids: ['char-book'],
       }),
     },
     connections: {
@@ -107,12 +113,50 @@ function fixture() {
           : null,
     },
     world_books: {
+      getGlobal: async () => ['global-book'],
+      get: async (id: string) => ({ id, name: id === 'char-book' ? 'Character Lore' : 'Global Lore' }),
       create: async (input: any) => {
         const b = { id: `book-${++serial}`, ...input, entries: [] as any[] }
         books.push(b)
         return b
       },
       entries: {
+        list: async (bookId: string) => ({
+          data:
+            bookId === 'char-book'
+              ? [
+                  {
+                    id: 'c1',
+                    comment: 'Tide Bell',
+                    content: 'Rings at low water.',
+                    key: ['bell'],
+                    keysecondary: [],
+                    constant: true,
+                    disabled: false,
+                  },
+                  {
+                    id: 'c2',
+                    comment: 'Disabled Entry',
+                    content: 'Should be skipped.',
+                    key: ['skip'],
+                    keysecondary: [],
+                    constant: true,
+                    disabled: true,
+                  },
+                ]
+              : [
+                  {
+                    id: 'g1',
+                    comment: 'Sea Law',
+                    content: 'All ships share salt.',
+                    key: ['salt'],
+                    keysecondary: [],
+                    constant: false,
+                    disabled: false,
+                  },
+                ],
+          total: 2,
+        }),
         create: async (bookId: string, input: any) => {
           const e = { id: `wb-${++serial}`, ...input }
           books.find((b) => b.id === bookId)?.entries.push(e)
@@ -343,4 +387,23 @@ test('reports reasoning budget exhaustion clearly if retry still yields empty co
   expect(f.calls).toHaveLength(2)
   expect('error' in res && res.error).toMatch(/token budget on reasoning/i)
   expect('error' in res && res.error).toMatch(/MAX_TOKENS/)
+})
+
+test('loads character-attached and global Lumiverse World Books plus card extras only when toggled on', async () => {
+  const f = fixture()
+  const res = await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: { ...brief, cardExtras: true, worldBooks: true },
+  })
+  expect('snapshot' in res).toBe(true)
+  const sent = JSON.parse(f.calls[0].messages[1].content)
+  expect(sent.characterExtras.firstGreeting).toBe('Hello from the crossing.')
+  expect(sent.characterExtras.tags).toEqual(['coastal'])
+  expect(sent.worldBookLore.map((e: any) => e.title)).toEqual(['Tide Bell', 'Sea Law'])
+  expect(sent.worldBookLore.some((e: any) => e.title === 'Disabled Entry')).toBe(false)
+  if ('snapshot' in res) {
+    expect(res.snapshot.world.author.cardExtras).toBe(true)
+    expect(res.snapshot.world.author.worldBooks).toBe(true)
+  }
 })

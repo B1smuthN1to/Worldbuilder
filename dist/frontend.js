@@ -1898,6 +1898,18 @@ ${text}` : text });
                 checked: b.character,
                 change: (character) => patch({ character })
               }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3(Row, {
+                title: "Card greeting, examples & tags",
+                description: `First & alternate greetings, example dialogue, creator notes and tags (up to ${b.cardExtrasChars} chars)`,
+                checked: b.cardExtras,
+                change: (cardExtras) => patch({ cardExtras })
+              }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3(Row, {
+                title: "Lumiverse World Books",
+                description: `Character-attached and globally active lorebooks (up to ${b.worldBookBudget} chars)`,
+                checked: b.worldBooks,
+                change: (worldBooks) => patch({ worldBooks })
+              }, undefined, false, undefined, this),
               /* @__PURE__ */ u3("details", {
                 children: [
                   /* @__PURE__ */ u3("summary", {
@@ -2011,6 +2023,34 @@ ${text}` : text });
                                 step: 500,
                                 value: b.cardChars,
                                 onChange: (e) => patch({ cardChars: clampInt(e.currentTarget.value, b.cardChars, 500, 16000) })
+                              }, undefined, false, undefined, this)
+                            ]
+                          }, undefined, true, undefined, this),
+                          /* @__PURE__ */ u3("label", {
+                            children: [
+                              "Card extras (chars)",
+                              /* @__PURE__ */ u3("input", {
+                                type: "number",
+                                min: 500,
+                                max: 16000,
+                                step: 500,
+                                value: b.cardExtrasChars,
+                                onChange: (e) => patch({
+                                  cardExtrasChars: clampInt(e.currentTarget.value, b.cardExtrasChars, 500, 16000)
+                                })
+                              }, undefined, false, undefined, this)
+                            ]
+                          }, undefined, true, undefined, this),
+                          /* @__PURE__ */ u3("label", {
+                            children: [
+                              "World Books (chars)",
+                              /* @__PURE__ */ u3("input", {
+                                type: "number",
+                                min: 0,
+                                max: 64000,
+                                step: 1000,
+                                value: b.worldBookBudget,
+                                onChange: (e) => patch({ worldBookBudget: clampInt(e.currentTarget.value, b.worldBookBudget, 0, 64000) })
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this)

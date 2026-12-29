@@ -36,7 +36,7 @@ Use a current Lumiverse build with Spindle frontend/backend UUIDs, user storage,
 
 As the server owner or admin, [download the repository ZIP](https://github.com/B1smuthN1to/Worldbuilder/archive/refs/heads/main.zip) and extract it. Copy `spindle.json`, `dist/`, and `licenses/` from the extracted folder into `{DATA_DIR}/extensions/worldbuilder/`. The compiled bundles are included; no build is needed.
 
-Alternatively, if you already have the packaged `Worldbuilder-2.0.1.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
+Alternatively, if you already have the packaged `Worldbuilder-2.0.2.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
 
 </details>
 
@@ -49,7 +49,7 @@ Alternatively, if you already have the packaged `Worldbuilder-2.0.1.zip`, extrac
   - **Include in lore generation** (layers icon & editor switch): whether this fact is sent as established canon when generating new lore. Turn it off on any card—or turn off **Include new entries in future generation** in the generator—to keep specific facts out of future generation calls.
 - **Generate lore & Thinking control:** Pick a saved connection, leave the model override blank or browse/enter a different model ID, and choose a **Thinking effort** (`Inherit`, `Off`, `Low`, `Medium`, or `High`). Your saved chat connection is never modified.
 - **Story moments, World Tone & Idea Sparks:** Choose **Opening**, **Ongoing scene**, **Time skip**, or **Capture canon** (which distills already-mentioned details from recent chat turns). Add an optional **World tone & lens** saved per chat, click **Idea sparks** (with **Shuffle**) for quick prompts, and optionally customize the base writing preset under **Customize the writing preset** (with one-click reset).
-- **Token & context limits:** Expand **Token & context limits** in the generator to configure **Max output tokens** (`0` = Auto with reasoning headroom, or `256–65,536` with quick `Auto / 4k / 8k / 16k` presets), **Recent turns** (`1–40`), **Chars per turn** (`200–6,000`), **Existing lore budget** (`0–64,000` chars), and **Character card budget** (`500–16,000` chars).
+- **Token & context limits:** Expand **Token & context limits** in the generator to configure **Max output tokens** (`0` = Auto with reasoning headroom, or `256–65,536` with quick `Auto / 4k / 8k / 16k` presets), **Recent turns** (`1–40`), **Chars per turn** (`200–6,000`), **Existing lore budget** (`0–64,000` chars), and **Character card budget** (`500–16,000` chars), **Card extras budget** (`500–16,000` chars for optional greetings, example dialogue, creator notes, and tags), and **World Books budget** (`0–64,000` chars for optional character-attached and global Lumiverse World Books).
 - **Weave, Reroll & Cross-links:** Expand any entry to click highlighted **cross-links** and **Mentioned by** backlinks, click **Weave from this** to anchor new generations directly to that entry, or click **Reroll** to replace just that single entry in place (with **Undo reroll**).
 - **Timeline, filters & bulk actions:** Toggle **Era timeline** view to group entries by chapter/era, filter by status (`In scene`, `Pinned`, `In gen`, `Excluded from gen`, `Disabled`), or open **Bulk actions** to enable/disable or include/exclude all visible entries in one click.
 - **Suggestions & Results:** Opening and time-skip cues appear as dismissible suggestions and never call the model automatically. Valid batches become active immediately with **Undo batch**. Thinking models receive expanded token headroom; if a model exhausts its budget on thinking or returns an empty non-streaming reply, Worldbuilder automatically retries once with reasoning turned off (or via streaming) before reporting the provider stop reason.
@@ -75,7 +75,7 @@ The separate **worldbuilding provider** receives your brief, enabled lore (up to
 | `characters` | Read the main card when requested. No card writes. |
 | `generation` | Look up saved connections and available models; generate through the selected profile. |
 | `interceptor` | Insert matching lore with Prompt Breakdown attribution. |
-| `world_books` | Export this chat’s lore into a reusable native Lumiverse World Book when you click Save as World Book. |
+| `world_books` | Export this chat’s lore into a reusable native Lumiverse World Book, and optionally read attached/global World Books during lore generation when toggled on. |
 
 World files use **Spindle user storage**, `worlds/<chatId>.json`. Changing chats switches worlds; the extension does not automatically merge forks or delete saved files when a chat is removed. Model requests are bounded to 150 seconds. The backend checks each world's revision before committing to avoid overwriting simultaneous edits. A conflict requires reloading the current world.
 

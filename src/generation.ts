@@ -4,16 +4,55 @@ import type { Turn } from './moments'
 import { direction, preset, freedom } from './preset'
 import { recall } from './recall'
 
+export type ExternalBookEntry = {
+  book: string
+  title: string
+  text: string
+  keywords: string[]
+  constant: boolean
+}
+
 function sliceCard(card: CharacterDTO, budget: number) {
   const d = Math.max(150, Math.floor(budget * 0.5))
   const s = Math.max(150, Math.floor(budget * 0.3))
   const p = Math.max(100, budget - d - s)
   return {
     name: card.name,
-    description: card.description.slice(0, d),
-    personality: card.personality.slice(0, p),
-    scenario: card.scenario.slice(0, s),
+    description: (card.description || '').slice(0, d),
+    personality: (card.personality || '').slice(0, p),
+    scenario: (card.scenario || '').slice(0, s),
   }
+}
+
+function sliceCardExtras(card: CharacterDTO, budget: number) {
+  let remaining = budget
+  const take = (raw: string | undefined, cap: number): string | undefined => {
+    const clean = (raw || '').trim()
+    if (!clean || remaining <= 0) return undefined
+    const out = clean.slice(0, Math.min(cap, remaining))
+    remaining -= out.length
+    return out
+  }
+  const firstGreeting = take(card.first_mes, Math.floor(budget * 0.4))
+  const exampleDialogue = take(card.mes_example, Math.floor(budget * 0.35))
+  const creatorNotes = take(card.creator_notes, Math.floor(budget * 0.25))
+  const alternateGreetings: string[] = []
+  for (const g of card.alternate_greetings ?? []) {
+    const item = take(g, Math.floor(budget * 0.25))
+    if (item) alternateGreetings.push(item)
+    if (alternateGreetings.length >= 3 || remaining <= 120) break
+  }
+  const tags = (card.tags ?? [])
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 20)
+  const out: Record<string, unknown> = {}
+  if (firstGreeting) out.firstGreeting = firstGreeting
+  if (exampleDialogue) out.exampleDialogue = exampleDialogue
+  if (alternateGreetings.length) out.alternateGreetings = alternateGreetings
+  if (creatorNotes) out.creatorNotes = creatorNotes
+  if (tags.length) out.tags = tags
+  return Object.keys(out).length ? out : undefined
 }
 
 function collectLore(world: World, a: Author, signals: string[], excludeId?: string, seedId?: string) {
@@ -34,11 +73,48 @@ function collectLore(world: World, a: Author, signals: string[], excludeId?: str
   return records
 }
 
+function collectWorldBooks(entries: ExternalBookEntry[] | undefined, a: Author, signals: string[]) {
+  if (!a.worldBooks || a.worldBookBudget <= 0 || !entries?.length) return []
+  const haystack = ` ${signals
+    .join(' ')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')} `
+  const score = (e: ExternalBookEntry) => {
+    if (e.constant) return 2
+    const keys = [e.title, ...e.keywords]
+      .map((k) =>
+        k
+          .normalize('NFKC')
+          .toLowerCase()
+          .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+          .trim(),
+      )
+      .filter((k) => k.length >= 2)
+    return keys.some((k) => haystack.includes(` ${k} `)) ? 1 : 0
+  }
+  const ordered = [...entries].sort((x, y) => score(y) - score(x))
+  const out = []
+  let remaining = a.worldBookBudget
+  for (const e of ordered) {
+    const cost = e.title.length + e.text.length
+    if (cost > remaining) continue
+    out.push({
+      ...(e.book ? { book: e.book } : {}),
+      ...(e.title ? { title: e.title } : {}),
+      text: e.text,
+    })
+    remaining -= cost
+  }
+  return out
+}
+
 export function generationMessages(
   world: World,
   b: Brief,
   turns: Turn[],
   card?: CharacterDTO | null,
+  worldBookEntries?: ExternalBookEntry[],
 ): LlmMessageDTO[] {
   const context = b.recent
     ? turns
@@ -47,14 +123,13 @@ export function generationMessages(
         .map((t) => ({ speaker: t.role, text: t.content.slice(-b.turnChars) }))
     : []
   const character = b.character && card ? sliceCard(card, b.cardChars) : undefined
+  const characterExtras = b.cardExtras && card ? sliceCardExtras(card, b.cardExtrasChars) : undefined
   const seed = b.seedId ? world.entries.find((e) => e.id === b.seedId) : undefined
-  const records = collectLore(
-    world,
-    b,
-    [...context.map((t) => t.text), b.focus, seed?.title ?? '', seed?.text ?? ''].filter(Boolean),
-    undefined,
-    seed?.id,
+  const signals = [...context.map((t) => t.text), b.focus, seed?.title ?? '', seed?.text ?? ''].filter(
+    Boolean,
   )
+  const records = collectLore(world, b, signals, undefined, seed?.id)
+  const worldBookLore = collectWorldBooks(worldBookEntries, b, signals)
   const basePrompt = b.customPreset.trim() || preset
   const toneBlock = b.tone.trim() ? `\nWorld tone & lens: ${b.tone.trim()}` : ''
   const seedBlock = seed
@@ -76,6 +151,8 @@ Return one valid JSON object only. Schema example (replace all example values): 
           ? { category: seed.category, title: seed.title, text: seed.text, keywords: seed.keywords }
           : undefined,
         character,
+        characterExtras,
+        worldBookLore: worldBookLore.length ? worldBookLore : undefined,
         establishedLore: records,
         recentTurns: context,
       }),
@@ -89,6 +166,7 @@ export function rerollMessages(
   a: Author,
   turns: Turn[],
   card?: CharacterDTO | null,
+  worldBookEntries?: ExternalBookEntry[],
 ): LlmMessageDTO[] {
   const context = a.recent
     ? turns
@@ -97,12 +175,10 @@ export function rerollMessages(
         .map((t) => ({ speaker: t.role, text: t.content.slice(-a.turnChars) }))
     : []
   const character = a.character && card ? sliceCard(card, a.cardChars) : undefined
-  const records = collectLore(
-    world,
-    a,
-    [...context.map((t) => t.text), target.title, target.text].filter(Boolean),
-    target.id,
-  )
+  const characterExtras = a.cardExtras && card ? sliceCardExtras(card, a.cardExtrasChars) : undefined
+  const signals = [...context.map((t) => t.text), target.title, target.text].filter(Boolean)
+  const records = collectLore(world, a, signals, target.id)
+  const worldBookLore = collectWorldBooks(worldBookEntries, a, signals)
   const basePrompt = world.customPreset.trim() || preset
   const toneBlock = world.tone.trim() ? `\nWorld tone & lens: ${world.tone.trim()}` : ''
   const output = `Write exactly 1 fresh replacement entry for the category "${target.category}" to replace the previous draft shown in replacedDraft. Offer a distinct angle, fresher detail, or tighter connection to the world—do not repeat the previous title or wording. Give it a unique title, 2–4 concise sentences (under 100 words), and 2–5 specific activation keywords.
@@ -117,6 +193,8 @@ Return one valid JSON object only: {"entries":[{"category":"${target.category}",
       content: JSON.stringify({
         replacedDraft: { category: target.category, title: target.title, text: target.text },
         character,
+        characterExtras,
+        worldBookLore: worldBookLore.length ? worldBookLore : undefined,
         establishedLore: records,
         recentTurns: context,
       }),

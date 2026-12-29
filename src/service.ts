@@ -1,4 +1,5 @@
 import type {
+  CharacterDTO,
   ConnectionProfileDTO,
   GenerationReasoningOverrideDTO,
   GenerationRequestDTO,
@@ -18,7 +19,7 @@ import {
 import type { Action, Brief, Entry, ReasoningMode, Reply, Request, Result, Snapshot, World } from './world'
 import { suggest, type Turn } from './moments'
 import { inject, recall } from './recall'
-import { generationMessages, rerollMessages } from './generation'
+import { generationMessages, rerollMessages, type ExternalBookEntry } from './generation'
 
 const validId = (id: string) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id)
 const worldFile = (id: string) => `worlds/${id}.json`
@@ -169,6 +170,53 @@ async function generateWithFallback(
   throw new Error(
     `The model returned no text${reason ? ` (${reason})` : ''}. Try another model or a smaller batch.`,
   )
+}
+
+async function loadWorldBooks(
+  api: SpindleAPI,
+  card: CharacterDTO | null,
+  userId: string,
+): Promise<ExternalBookEntry[]> {
+  check(
+    api.world_books && typeof api.world_books.entries?.list === 'function',
+    'Lumiverse World Books could not be read. Grant World Books permission in Extensions or turn off Lumiverse World Books in Story context.',
+  )
+  let globalIds: string[] = []
+  try {
+    if (typeof api.world_books.getGlobal === 'function') {
+      globalIds = await api.world_books.getGlobal(userId)
+    }
+  } catch {
+    // Some hosts may omit global lookup; still try character-attached books.
+  }
+  const bookIds = [...new Set([...(card?.world_book_ids ?? []), ...globalIds].filter(Boolean))]
+  const out: ExternalBookEntry[] = []
+  for (const bookId of bookIds) {
+    try {
+      const [book, page] = await Promise.all([
+        typeof api.world_books.get === 'function'
+          ? api.world_books.get(bookId, userId)
+          : Promise.resolve(null),
+        api.world_books.entries.list(bookId, { limit: 200, userId }),
+      ])
+      const bookName = book?.name?.trim() || ''
+      for (const entry of page.data ?? []) {
+        if (entry.disabled || !entry.content?.trim()) continue
+        out.push({
+          book: bookName,
+          title: (entry.comment || '').trim(),
+          text: entry.content.trim(),
+          keywords: [...(entry.key ?? []), ...(entry.keysecondary ?? [])].filter(Boolean),
+          constant: Boolean(entry.constant),
+        })
+      }
+    } catch {
+      throw new Error(
+        'Lumiverse World Books could not be read. Grant World Books permission in Extensions or turn off Lumiverse World Books in Story context.',
+      )
+    }
+  }
+  return out
 }
 
 function defaultEra(b: Brief): string {
@@ -461,7 +509,11 @@ export function register(api: SpindleAPI) {
     check(connection, 'That connection is no longer available. Choose another saved connection.')
     const model = b.model || connection.model
     check(model, 'Choose or enter a model ID.')
-    const card = b.character && info.character_id ? await api.characters.get(info.character_id, userId) : null
+    const card =
+      (b.character || b.cardExtras || b.worldBooks) && info.character_id
+        ? await api.characters.get(info.character_id, userId)
+        : null
+    const externalBooks = b.worldBooks ? await loadWorldBooks(api, card, userId) : undefined
     const totalEntries = b.categories.length * b.perCategory
     // Spindle raw dispatch uses the top-level model, not a saved profile update.
     const input = {
@@ -470,7 +522,7 @@ export function register(api: SpindleAPI) {
       connection_id: connection.id,
       provider: connection.provider,
       model,
-      messages: generationMessages(w, b, turns, card),
+      messages: generationMessages(w, b, turns, card, externalBooks),
       reasoning: reasoningOverride(b.reasoning),
       signal,
       parameters: { max_tokens: outputBudget(totalEntries, connection, b.reasoning, b.maxTokens) },
@@ -498,6 +550,10 @@ export function register(api: SpindleAPI) {
           turnChars: b.turnChars,
           loreBudget: b.loreBudget,
           cardChars: b.cardChars,
+          cardExtras: b.cardExtras,
+          worldBooks: b.worldBooks,
+          cardExtrasChars: b.cardExtrasChars,
+          worldBookBudget: b.worldBookBudget,
         }
         current.tone = b.tone
         current.customPreset = b.customPreset

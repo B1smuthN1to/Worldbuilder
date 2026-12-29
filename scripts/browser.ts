@@ -155,6 +155,8 @@ try {
   await page.getByRole('button', { name: '8k', exact: true }).click()
   assert.equal(await tokInput.inputValue(), '8192')
   await page.getByRole('switch', { name: 'Include new entries in future generation' }).click()
+  await page.getByRole('switch', { name: 'Card greeting, examples & tags' }).click()
+  await page.getByRole('switch', { name: 'Lumiverse World Books' }).click()
   await btn('Generate 3 entries').click()
   await text('3 entries added.').waitFor()
   assert.deepEqual(
@@ -168,9 +170,11 @@ try {
         c.reasoning?.effort,
         JSON.parse(c.messages[1].content).anchorEntry?.title,
         w.entries[0].inGeneration,
+        Boolean(JSON.parse(c.messages[1].content).characterExtras?.firstGreeting),
+        JSON.parse(c.messages[1].content).worldBookLore?.[0]?.title,
       ]
     }),
-    ['two', 'alternate', 8192, 'low', 'The Winter of Two Rivers', false],
+    ['two', 'alternate', 8192, 'low', 'The Winter of Two Rivers', false, true, 'The Old Bell'],
   )
   const output = await page.evaluate(() =>
     (window as any).demo.intercept([{ role: 'user', content: 'Mara turns.', __isChatHistory: true }]),

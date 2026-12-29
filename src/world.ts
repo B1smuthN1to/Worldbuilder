@@ -32,6 +32,10 @@ export type Author = {
   turnChars: number
   loreBudget: number
   cardChars: number
+  cardExtras: boolean
+  worldBooks: boolean
+  cardExtrasChars: number
+  worldBookBudget: number
 }
 export type Brief = Author & {
   moment: Moment
@@ -70,6 +74,10 @@ export function defaultAuthor(): Author {
     turnChars: 1200,
     loreBudget: 16000,
     cardChars: 6000,
+    cardExtras: false,
+    worldBooks: false,
+    cardExtrasChars: 4000,
+    worldBookBudget: 12000,
   }
 }
 
@@ -171,6 +179,10 @@ export function readAuthor(input: Partial<Author> | undefined, requireConnection
     turnChars: numberIn(a.turnChars, 200, 6000, 'Characters per turn'),
     loreBudget: numberIn(a.loreBudget, 0, 64000, 'Existing lore budget'),
     cardChars: numberIn(a.cardChars, 500, 16000, 'Character card budget'),
+    cardExtras: flag(a.cardExtras),
+    worldBooks: flag(a.worldBooks),
+    cardExtrasChars: numberIn(a.cardExtrasChars, 500, 16000, 'Card extras budget'),
+    worldBookBudget: numberIn(a.worldBookBudget, 0, 64000, 'World Books budget'),
   }
 }
 export function readBrief(b: Brief): Brief {

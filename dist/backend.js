@@ -77,7 +77,11 @@ function defaultAuthor() {
     contextTurns: 12,
     turnChars: 1200,
     loreBudget: 16000,
-    cardChars: 6000
+    cardChars: 6000,
+    cardExtras: false,
+    worldBooks: false,
+    cardExtrasChars: 4000,
+    worldBookBudget: 12000
   };
 }
 function emptyWorld() {
@@ -135,7 +139,11 @@ function readAuthor(input, requireConnection = false) {
     contextTurns: numberIn(a.contextTurns, 1, 40, "Recent turns limit"),
     turnChars: numberIn(a.turnChars, 200, 6000, "Characters per turn"),
     loreBudget: numberIn(a.loreBudget, 0, 64000, "Existing lore budget"),
-    cardChars: numberIn(a.cardChars, 500, 16000, "Character card budget")
+    cardChars: numberIn(a.cardChars, 500, 16000, "Character card budget"),
+    cardExtras: flag(a.cardExtras),
+    worldBooks: flag(a.worldBooks),
+    cardExtrasChars: numberIn(a.cardExtrasChars, 500, 16000, "Card extras budget"),
+    worldBookBudget: numberIn(a.worldBookBudget, 0, 64000, "World Books budget")
   };
 }
 function readBrief(b) {
@@ -318,10 +326,45 @@ function sliceCard(card, budget) {
   const p = Math.max(100, budget - d - s);
   return {
     name: card.name,
-    description: card.description.slice(0, d),
-    personality: card.personality.slice(0, p),
-    scenario: card.scenario.slice(0, s)
+    description: (card.description || "").slice(0, d),
+    personality: (card.personality || "").slice(0, p),
+    scenario: (card.scenario || "").slice(0, s)
   };
+}
+function sliceCardExtras(card, budget) {
+  let remaining = budget;
+  const take = (raw, cap) => {
+    const clean = (raw || "").trim();
+    if (!clean || remaining <= 0)
+      return;
+    const out = clean.slice(0, Math.min(cap, remaining));
+    remaining -= out.length;
+    return out;
+  };
+  const firstGreeting = take(card.first_mes, Math.floor(budget * 0.4));
+  const exampleDialogue = take(card.mes_example, Math.floor(budget * 0.35));
+  const creatorNotes = take(card.creator_notes, Math.floor(budget * 0.25));
+  const alternateGreetings = [];
+  for (const g of card.alternate_greetings ?? []) {
+    const item = take(g, Math.floor(budget * 0.25));
+    if (item)
+      alternateGreetings.push(item);
+    if (alternateGreetings.length >= 3 || remaining <= 120)
+      break;
+  }
+  const tags = (card.tags ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+  const out = {};
+  if (firstGreeting)
+    out.firstGreeting = firstGreeting;
+  if (exampleDialogue)
+    out.exampleDialogue = exampleDialogue;
+  if (alternateGreetings.length)
+    out.alternateGreetings = alternateGreetings;
+  if (creatorNotes)
+    out.creatorNotes = creatorNotes;
+  if (tags.length)
+    out.tags = tags;
+  return Object.keys(out).length ? out : undefined;
 }
 function collectLore(world, a, signals, excludeId, seedId) {
   if (!a.includeLore || a.loreBudget <= 0)
@@ -338,11 +381,40 @@ function collectLore(world, a, signals, excludeId, seedId) {
   }
   return records;
 }
-function generationMessages(world, b, turns, card) {
+function collectWorldBooks(entries, a, signals) {
+  if (!a.worldBooks || a.worldBookBudget <= 0 || !entries?.length)
+    return [];
+  const haystack = ` ${signals.join(" ").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")} `;
+  const score = (e) => {
+    if (e.constant)
+      return 2;
+    const keys = [e.title, ...e.keywords].map((k) => k.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()).filter((k) => k.length >= 2);
+    return keys.some((k) => haystack.includes(` ${k} `)) ? 1 : 0;
+  };
+  const ordered = [...entries].sort((x, y) => score(y) - score(x));
+  const out = [];
+  let remaining = a.worldBookBudget;
+  for (const e of ordered) {
+    const cost = e.title.length + e.text.length;
+    if (cost > remaining)
+      continue;
+    out.push({
+      ...e.book ? { book: e.book } : {},
+      ...e.title ? { title: e.title } : {},
+      text: e.text
+    });
+    remaining -= cost;
+  }
+  return out;
+}
+function generationMessages(world, b, turns, card, worldBookEntries) {
   const context = b.recent ? turns.filter((t) => !t.hidden && t.role !== "system").slice(-b.contextTurns).map((t) => ({ speaker: t.role, text: t.content.slice(-b.turnChars) })) : [];
   const character = b.character && card ? sliceCard(card, b.cardChars) : undefined;
+  const characterExtras = b.cardExtras && card ? sliceCardExtras(card, b.cardExtrasChars) : undefined;
   const seed = b.seedId ? world.entries.find((e) => e.id === b.seedId) : undefined;
-  const records = collectLore(world, b, [...context.map((t) => t.text), b.focus, seed?.title ?? "", seed?.text ?? ""].filter(Boolean), undefined, seed?.id);
+  const signals = [...context.map((t) => t.text), b.focus, seed?.title ?? "", seed?.text ?? ""].filter(Boolean);
+  const records = collectLore(world, b, signals, undefined, seed?.id);
+  const worldBookLore = collectWorldBooks(worldBookEntries, b, signals);
   const basePrompt = b.customPreset.trim() || preset;
   const toneBlock = b.tone.trim() ? `
 World tone & lens: ${b.tone.trim()}` : "";
@@ -367,16 +439,21 @@ ${output}`
         interval: b.elapsed || undefined,
         anchorEntry: seed ? { category: seed.category, title: seed.title, text: seed.text, keywords: seed.keywords } : undefined,
         character,
+        characterExtras,
+        worldBookLore: worldBookLore.length ? worldBookLore : undefined,
         establishedLore: records,
         recentTurns: context
       })
     }
   ];
 }
-function rerollMessages(world, target, a, turns, card) {
+function rerollMessages(world, target, a, turns, card, worldBookEntries) {
   const context = a.recent ? turns.filter((t) => !t.hidden && t.role !== "system").slice(-a.contextTurns).map((t) => ({ speaker: t.role, text: t.content.slice(-a.turnChars) })) : [];
   const character = a.character && card ? sliceCard(card, a.cardChars) : undefined;
-  const records = collectLore(world, a, [...context.map((t) => t.text), target.title, target.text].filter(Boolean), target.id);
+  const characterExtras = a.cardExtras && card ? sliceCardExtras(card, a.cardExtrasChars) : undefined;
+  const signals = [...context.map((t) => t.text), target.title, target.text].filter(Boolean);
+  const records = collectLore(world, a, signals, target.id);
+  const worldBookLore = collectWorldBooks(worldBookEntries, a, signals);
   const basePrompt = world.customPreset.trim() || preset;
   const toneBlock = world.tone.trim() ? `
 World tone & lens: ${world.tone.trim()}` : "";
@@ -397,6 +474,8 @@ ${output}`
       content: JSON.stringify({
         replacedDraft: { category: target.category, title: target.title, text: target.text },
         character,
+        characterExtras,
+        worldBookLore: worldBookLore.length ? worldBookLore : undefined,
         establishedLore: records,
         recentTurns: context
       })
@@ -509,6 +588,40 @@ async function generateWithFallback(api, baseInput, totalEntries, customMaxToken
     throw new Error(`The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ""}. Try raising Max output tokens, setting Thinking to Off, or choosing a smaller batch.`);
   }
   throw new Error(`The model returned no text${reason ? ` (${reason})` : ""}. Try another model or a smaller batch.`);
+}
+async function loadWorldBooks(api, card, userId) {
+  check(api.world_books && typeof api.world_books.entries?.list === "function", "Lumiverse World Books could not be read. Grant World Books permission in Extensions or turn off Lumiverse World Books in Story context.");
+  let globalIds = [];
+  try {
+    if (typeof api.world_books.getGlobal === "function") {
+      globalIds = await api.world_books.getGlobal(userId);
+    }
+  } catch {}
+  const bookIds = [...new Set([...card?.world_book_ids ?? [], ...globalIds].filter(Boolean))];
+  const out = [];
+  for (const bookId of bookIds) {
+    try {
+      const [book, page] = await Promise.all([
+        typeof api.world_books.get === "function" ? api.world_books.get(bookId, userId) : Promise.resolve(null),
+        api.world_books.entries.list(bookId, { limit: 200, userId })
+      ]);
+      const bookName = book?.name?.trim() || "";
+      for (const entry of page.data ?? []) {
+        if (entry.disabled || !entry.content?.trim())
+          continue;
+        out.push({
+          book: bookName,
+          title: (entry.comment || "").trim(),
+          text: entry.content.trim(),
+          keywords: [...entry.key ?? [], ...entry.keysecondary ?? []].filter(Boolean),
+          constant: Boolean(entry.constant)
+        });
+      }
+    } catch {
+      throw new Error("Lumiverse World Books could not be read. Grant World Books permission in Extensions or turn off Lumiverse World Books in Story context.");
+    }
+  }
+  return out;
 }
 function defaultEra(b) {
   if (b.era.trim())
@@ -751,7 +864,8 @@ function register(api) {
     check(connection, "That connection is no longer available. Choose another saved connection.");
     const model = b.model || connection.model;
     check(model, "Choose or enter a model ID.");
-    const card = b.character && info.character_id ? await api.characters.get(info.character_id, userId) : null;
+    const card = (b.character || b.cardExtras || b.worldBooks) && info.character_id ? await api.characters.get(info.character_id, userId) : null;
+    const externalBooks = b.worldBooks ? await loadWorldBooks(api, card, userId) : undefined;
     const totalEntries = b.categories.length * b.perCategory;
     const input = {
       type: "raw",
@@ -759,7 +873,7 @@ function register(api) {
       connection_id: connection.id,
       provider: connection.provider,
       model,
-      messages: generationMessages(w, b, turns, card),
+      messages: generationMessages(w, b, turns, card, externalBooks),
       reasoning: reasoningOverride(b.reasoning),
       signal,
       parameters: { max_tokens: outputBudget(totalEntries, connection, b.reasoning, b.maxTokens) }
@@ -783,7 +897,11 @@ function register(api) {
         contextTurns: b.contextTurns,
         turnChars: b.turnChars,
         loreBudget: b.loreBudget,
-        cardChars: b.cardChars
+        cardChars: b.cardChars,
+        cardExtras: b.cardExtras,
+        worldBooks: b.worldBooks,
+        cardExtrasChars: b.cardExtrasChars,
+        worldBookBudget: b.worldBookBudget
       };
       current.tone = b.tone;
       current.customPreset = b.customPreset;

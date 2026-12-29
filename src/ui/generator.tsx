@@ -400,6 +400,18 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
             checked={b.character}
             change={(character) => patch({ character })}
           />
+          <Row
+            title="Card greeting, examples & tags"
+            description={`First & alternate greetings, example dialogue, creator notes and tags (up to ${b.cardExtrasChars} chars)`}
+            checked={b.cardExtras}
+            change={(cardExtras) => patch({ cardExtras })}
+          />
+          <Row
+            title="Lumiverse World Books"
+            description={`Character-attached and globally active lorebooks (up to ${b.worldBookBudget} chars)`}
+            checked={b.worldBooks}
+            change={(worldBooks) => patch({ worldBooks })}
+          />
           <details>
             <summary>Token &amp; context limits</summary>
             <div class="stack limits-body">
@@ -495,6 +507,34 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     value={b.cardChars}
                     onChange={(e) =>
                       patch({ cardChars: clampInt(e.currentTarget.value, b.cardChars, 500, 16000) })
+                    }
+                  />
+                </label>
+                <label>
+                  Card extras (chars)
+                  <input
+                    type="number"
+                    min={500}
+                    max={16000}
+                    step={500}
+                    value={b.cardExtrasChars}
+                    onChange={(e) =>
+                      patch({
+                        cardExtrasChars: clampInt(e.currentTarget.value, b.cardExtrasChars, 500, 16000),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  World Books (chars)
+                  <input
+                    type="number"
+                    min={0}
+                    max={64000}
+                    step={1000}
+                    value={b.worldBookBudget}
+                    onChange={(e) =>
+                      patch({ worldBookBudget: clampInt(e.currentTarget.value, b.worldBookBudget, 0, 64000) })
                     }
                   />
                 </label>

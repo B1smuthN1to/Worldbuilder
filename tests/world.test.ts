@@ -261,3 +261,51 @@ test('strips inline thinking tags and extracts fenced or embedded JSON without r
   expect(parseEntries(withPreamble, brief, [])[0]).toEqual(draft({ ...ivy, era: '' }))
   expect(() => parseEntries('<think>cut off before closing', brief, [])).toThrow(/Nothing was added/)
 })
+
+test('cardExtras and worldBooks toggles control greetings, examples, tags, and external lorebooks cleanly', () => {
+  const card = {
+    name: 'Mara',
+    description: 'Ferrymaker',
+    personality: 'Patient',
+    scenario: 'The crossing',
+    first_mes: 'Welcome aboard the ferry.',
+    mes_example: 'Mara: Mind the river.',
+    alternate_greetings: ['Fog rolls over the dock.'],
+    creator_notes: 'Low magic folk valley.',
+    tags: ['river', 'mystery'],
+    system_prompt: 'SYSTEM_SECRET',
+    post_history_instructions: 'POST_SECRET',
+  } as CharacterDTO
+  const wbEntries = [
+    {
+      book: 'Vale Book',
+      title: 'Lantern Law',
+      text: 'Every boat carries two lamps.',
+      keywords: ['lamp'],
+      constant: true,
+    },
+    { book: 'Vale Book', title: 'River Toll', text: 'Paid in salt.', keywords: ['river'], constant: false },
+  ]
+  // Off by default
+  const [, offUser] = generationMessages(world, brief, [turn('At the river')], card, wbEntries)
+  const off = JSON.parse(String(offUser.content))
+  expect(off.characterExtras).toBeUndefined()
+  expect(off.worldBookLore).toBeUndefined()
+
+  // Enabled with budgets
+  const [, onUser] = generationMessages(
+    world,
+    { ...brief, cardExtras: true, worldBooks: true, cardExtrasChars: 1000, worldBookBudget: 500 },
+    [turn('At the river')],
+    card,
+    wbEntries,
+  )
+  const on = JSON.parse(String(onUser.content))
+  expect(on.characterExtras.firstGreeting).toContain('Welcome aboard')
+  expect(on.characterExtras.exampleDialogue).toContain('Mind the river')
+  expect(on.characterExtras.tags).toEqual(['river', 'mystery'])
+  expect(on.characterExtras.creatorNotes).toContain('Low magic')
+  expect(on.worldBookLore).toHaveLength(2)
+  expect(on.worldBookLore[0].title).toBe('Lantern Law')
+  expect(String(onUser.content)).not.toMatch(/SYSTEM_SECRET|POST_SECRET/)
+})
