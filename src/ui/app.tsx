@@ -17,6 +17,7 @@ type Props = {
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   setTheme: (next: ThemeMode) => void
+  scrollTop: () => void
 }
 type Notice = { message: string; batch?: string; restore?: Entry }
 export function App({
@@ -29,6 +30,7 @@ export function App({
   theme,
   resolvedTheme,
   setTheme,
+  scrollTop,
 }: Props) {
   const [data, setData] = useState<Snapshot>()
   const [error, setError] = useState('')
@@ -54,6 +56,7 @@ export function App({
     [],
   )
   useLayoutEffect(() => {
+    scrollTop()
     main.current?.scrollTo(0, 0)
     if (page !== 'library') title.current?.focus()
   }, [page, error])

@@ -29,6 +29,14 @@ function saveTheme(mode: ThemeMode) {
   }
 }
 
+function colorLuminance(cssColor: string): number | null {
+  const m = cssColor.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i)
+  if (!m) return null
+  const alpha = m[4] !== undefined ? Number(m[4]) : 1
+  if (alpha < 0.2) return null
+  return (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255
+}
+
 function detectHostDark(): boolean {
   const html = document.documentElement
   const body = document.body
@@ -42,10 +50,29 @@ function detectHostDark(): boolean {
     return true
   }
   if (attr.includes('light') || html.classList.contains('light')) return false
+  if (typeof getComputedStyle === 'function') {
+    for (const el of [body, html]) {
+      if (!el) continue
+      const lum = colorLuminance(getComputedStyle(el).backgroundColor)
+      if (lum !== null) return lum < 0.35
+    }
+  }
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     return window.matchMedia('(prefers-color-scheme: dark)').matches
   }
   return false
+}
+
+function findScrollableAncestor(el: HTMLElement): HTMLElement | null {
+  if (typeof getComputedStyle !== 'function') return null
+  let cur = el.parentElement
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const oy = getComputedStyle(cur).overflowY
+    if (oy === 'auto' || oy === 'scroll') return cur
+    if (oy === 'hidden' || oy === 'clip') return null
+    cur = cur.parentElement
+  }
+  return null
 }
 
 export function setup(ctx: SpindleFrontendContext) {
@@ -59,7 +86,7 @@ export function setup(ctx: SpindleFrontendContext) {
   })
   const action = ctx.ui.registerInputBarAction({ id: 'world', label: 'Open Worldbuilder', iconSvg: emblem })
   const host = document.createElement('div')
-  host.style.cssText = 'height:100%;width:100%;min-height:0;min-width:0;flex:1 1 auto;'
+  host.style.cssText = 'width:100%;min-width:0;display:block;'
   const fonts = document.createElement('style')
   fonts.textContent = typeof __WB_FONTS__ === 'string' ? __WB_FONTS__ : ''
   host.append(fonts)
@@ -73,6 +100,24 @@ export function setup(ctx: SpindleFrontendContext) {
   mount.className = 'mount'
   root.append(css, mount)
   tab.root.appendChild(host)
+
+  let scroller: HTMLElement | null = null
+  function updateScrollMode() {
+    scroller = findScrollableAncestor(host)
+    if (scroller) {
+      host.dataset.scroll = 'host'
+      host.style.height = 'auto'
+      host.style.flex = ''
+    } else {
+      host.dataset.scroll = 'self'
+      host.style.height = '100%'
+      host.style.flex = '1 1 auto'
+    }
+  }
+  function scrollTop() {
+    if (scroller) scroller.scrollTo(0, 0)
+  }
+
   const pending = new Map<string, { chat: string; generation: boolean; finish: (r?: Reply) => void }>()
   const unsubscribe = ctx.onBackendMessage((payload) => {
     const r = payload as Reply
@@ -161,6 +206,7 @@ export function setup(ctx: SpindleFrontendContext) {
         theme,
         resolvedTheme,
         setTheme,
+        scrollTop,
       }),
       mount,
     )
@@ -179,6 +225,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
 
   function sync() {
+    updateScrollMode()
     const next = ctx.getActiveChat().chatId
     if (chat !== next) {
       if (chat) cancel(chat)
@@ -205,8 +252,12 @@ export function setup(ctx: SpindleFrontendContext) {
   const observer = typeof MutationObserver !== 'undefined' ? new MutationObserver(onThemeChange) : null
   observer?.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['class', 'data-theme', 'data-color-scheme'],
+    attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'style'],
   })
+  const onResize = () => updateScrollMode()
+  window.addEventListener?.('resize', onResize)
+  const layoutFrame =
+    typeof requestAnimationFrame === 'function' ? requestAnimationFrame(updateScrollMode) : 0
 
   const cleanups = [
     unsubscribe,
@@ -223,6 +274,10 @@ export function setup(ctx: SpindleFrontendContext) {
     ].map((event) => ctx.events.on(event, refresh)),
     () => media?.removeEventListener?.('change', onThemeChange),
     () => observer?.disconnect(),
+    () => window.removeEventListener?.('resize', onResize),
+    () => {
+      if (layoutFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(layoutFrame)
+    },
   ]
   sync()
   return () => {

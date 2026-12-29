@@ -36,7 +36,7 @@ Use a current Lumiverse build with Spindle frontend/backend UUIDs, user storage,
 
 As the server owner or admin, [download the repository ZIP](https://github.com/B1smuthN1to/Worldbuilder/archive/refs/heads/main.zip) and extract it. Copy `spindle.json`, `dist/`, and `licenses/` from the extracted folder into `{DATA_DIR}/extensions/worldbuilder/`. The compiled bundles are included; no build is needed.
 
-Alternatively, if you already have the packaged `Worldbuilder-2.0.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
+Alternatively, if you already have the packaged `Worldbuilder-2.0.1.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
 
 </details>
 

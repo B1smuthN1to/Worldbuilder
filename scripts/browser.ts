@@ -28,7 +28,57 @@ try {
 
   await text('A shift in time?').waitFor()
   assert.equal(await page.evaluate(() => (window as any).demo.calls.length), 0)
+  // Auto mode detects preview.html's dark #193c34 body background automatically!
+  assert.equal(await page.locator('#drawer > div').getAttribute('data-theme'), 'dark')
+  await btn('Switch to light mode').click()
+  assert.equal(await page.locator('#drawer > div').getAttribute('data-theme'), 'light')
+  await page.waitForTimeout(220)
   await shot('library')
+  // 1. Verify wheel scrolling works directly inside the interface in fixed-height self-scroll mode
+  const box = await page.locator('article').first().boundingBox()
+  assert(box, 'Expected visible card')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, 400)
+  await page.waitForTimeout(120)
+  assert.ok(
+    (await page.locator('main').evaluate((m) => m.scrollTop)) > 100,
+    'Self-scroll container should scroll when wheel is used inside a card',
+  )
+  await page.locator('main').evaluate((m) => m.scrollTo(0, 0))
+
+  // 2. Simulate real Lumiverse .panelContent (outer overflow-y: auto + auto-height tab.root) and verify wheel inside card scrolls it!
+  await page.evaluate(() => {
+    const drawer = document.getElementById('drawer')!
+    drawer.style.overflowY = 'auto'
+    drawer.style.overflowX = 'hidden'
+    drawer.style.padding = '12px'
+    window.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(
+    () => document.querySelector('#drawer > div')?.getAttribute('data-scroll') === 'host',
+  )
+  const boxHost = await page.locator('article').first().boundingBox()
+  assert(boxHost, 'Expected visible card in host scroll mode')
+  await page.mouse.move(boxHost.x + boxHost.width / 2, boxHost.y + boxHost.height / 2)
+  await page.mouse.wheel(0, 500)
+  await page.waitForTimeout(120)
+  assert.ok(
+    (await page.locator('#drawer').evaluate((d) => d.scrollTop)) > 150,
+    'Lumiverse .panelContent should scroll when wheel is used directly over Worldbuilder UI',
+  )
+  // Restore preview frame styling for screenshots
+  await page.evaluate(() => {
+    const drawer = document.getElementById('drawer')!
+    drawer.scrollTo(0, 0)
+    drawer.style.overflowY = ''
+    drawer.style.overflowX = ''
+    drawer.style.padding = ''
+    window.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(
+    () => document.querySelector('#drawer > div')?.getAttribute('data-scroll') === 'self',
+  )
+  console.log('✓ Wheel scrolling works inside UI for both Lumiverse .panelContent and self-scroll containers')
 
   // Dark mode + Auto host detection
   await btn('Switch to dark mode').click()
@@ -98,7 +148,12 @@ try {
   await page.getByLabel('Available models').selectOption('alternate')
   await page.getByRole('button', { name: 'Low', exact: true }).click()
   await page.getByText('Token & context limits').click()
+  const tokInput = page.locator('#max-tokens')
+  await tokInput.fill('')
+  await tokInput.fill('4096')
+  assert.equal(await tokInput.inputValue(), '4096')
   await page.getByRole('button', { name: '8k', exact: true }).click()
+  assert.equal(await tokInput.inputValue(), '8192')
   await page.getByRole('switch', { name: 'Include new entries in future generation' }).click()
   await btn('Generate 3 entries').click()
   await text('3 entries added.').waitFor()

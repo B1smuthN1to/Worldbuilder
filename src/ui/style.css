@@ -31,13 +31,19 @@
   --grp-tint:#1d3028; --grp-tone:#7fc4a5;
 }
 * { box-sizing:border-box }
-.mount { container-type:inline-size; height:100%; min-height:0 }
+.mount { container-type:inline-size; min-height:100%; min-width:0 }
 main {
   --pad:clamp(13px,4.5cqi,26px); --gap:12px;
-  height:100%; overflow:auto; overscroll-behavior:contain; color:var(--ink); background:var(--paper);
+  min-height:100%; height:auto; overflow:visible; overscroll-behavior:auto; color:var(--ink); background:var(--paper);
   font:400 14px/1.48 WBText,system-ui,sans-serif; text-align:left; overflow-wrap:anywhere;
   scrollbar-width:thin; scrollbar-color:var(--scroll) transparent; scroll-padding-block:58px 88px;
 }
+:host([data-scroll='host']) main { border-radius:14px; border:1px solid var(--line) }
+:host([data-scroll='host']) .hero { border-radius:13px 13px 0 0; overflow:hidden }
+:host([data-scroll='host']) .bar { top:-12px; border-radius:13px 13px 0 0 }
+:host([data-scroll='host']) footer { border-radius:0 0 13px 13px }
+:host([data-scroll='self']) .mount { height:100% }
+:host([data-scroll='self']) main { height:100%; overflow-y:auto; overflow-x:hidden }
 button,input,select,textarea { color:inherit; font:inherit; line-height:1.35; min-width:0; max-width:100%; margin:0 }
 button,summary,select { cursor:pointer; touch-action:manipulation }
 button {
@@ -113,7 +119,7 @@ article,.box { background:var(--card); border-radius:14px; border:1px solid var(
 article { padding:8px 10px 13px 15px }
 .card-top { gap:1px }
 .card-top .icon[aria-pressed=true] { background:none; color:var(--pin-active) }
-.category { display:flex; align-items:center; gap:6px; font-size:10.5px; text-transform:uppercase; letter-spacing:.105em; font-weight:760; color:var(--tone) }
+.category { display:flex; align-items:center; gap:6px; font-size:10.5px; text-transform:uppercase; letter-spacing:.105em; font-weight:760; color:var(--tone); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .category svg { background:var(--tint); padding:4px; box-sizing:content-box; border-radius:7px }
 .read { display:block; width:100%; text-align:left; padding:2px 6px 0 0; font-weight:400; border-radius:3px }
 .title { display:block; font-size:19px; line-height:1.32; margin-bottom:5px }
@@ -132,6 +138,7 @@ article { padding:8px 10px 13px 15px }
 label { display:block; font-size:13px }
 input:not([hidden]),select,textarea { display:block; width:100%; padding:10px; background:var(--field); min-height:41px; border:1px solid var(--field-border); border-radius:8px; font-size:14px; font-weight:420; margin-top:6px }
 select { text-overflow:ellipsis }
+option { background:var(--field); color:var(--ink) }
 textarea { resize:vertical; line-height:1.5 }
 input::placeholder,textarea::placeholder { color:var(--placeholder); opacity:1 }
 .input-wrap { position:relative }
@@ -147,7 +154,7 @@ summary { min-height:22px }
 .stepper { display:flex; align-items:center; background:var(--field); border:1px solid var(--line); border-radius:8px }
 .stepper button { font-size:17px; width:36px; height:36px }
 .stepper output { font-size:14px; font-variant-numeric:tabular-nums; text-align:center; min-width:22px }
-.match span { background:var(--wash); color:var(--accent-text); max-width:47% }
+.match span { background:var(--wash); color:var(--accent-text); max-width:47%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 footer { padding:12px var(--pad) calc(12px + env(safe-area-inset-bottom,0px)); margin:16px calc(-1 * var(--pad)) calc(-1 * var(--pad)); position:sticky; bottom:0; background:var(--paper); box-shadow:0 -6px 14px var(--footer-shadow); border-top:1px solid var(--line); z-index:1 }
 footer .hint { text-align:center; margin:0 0 8px }
 @media(hover:hover){
@@ -167,9 +174,13 @@ footer .hint { text-align:center; margin:0 0 8px }
   .chat { max-width:60% }
   .box { padding:11px }
   .card-top { gap:0 }
-  article { padding-left:11px }
+  .card-top .icon { width:30px; height:32px }
+  article { padding-left:11px; padding-right:8px }
   .options { gap:4px }
   .category { letter-spacing:.07em; gap:4px }
+}
+@container (min-width:740px){
+  footer { margin-inline:0; margin-bottom:0; border:1px solid var(--line); border-radius:12px }
 }
 @container (min-width:620px){
   .cards { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }

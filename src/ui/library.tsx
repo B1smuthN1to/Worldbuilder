@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { Icon } from './icons'
 import { IconButton, Toggle } from './common'
 import { findBacklinks, findSegments } from '../links'
@@ -54,15 +54,22 @@ function Card({
   jump: (id: string) => void
 }) {
   const [expanded, expand] = useState(forceExpand)
+  const cardRef = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (forceExpand) expand(true)
+    if (forceExpand) {
+      expand(true)
+      cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
   }, [forceExpand])
 
   const segments = expanded ? findSegments(e, all) : null
   const backlinks = expanded ? findBacklinks(e, all) : []
 
   return (
-    <article class={`${e.category} ${e.enabled ? '' : 'muted'} ${forceExpand ? 'focused' : ''}`}>
+    <article
+      ref={cardRef}
+      class={`${e.category} ${e.enabled ? '' : 'muted'} ${forceExpand ? 'focused' : ''}`}
+    >
       <div class="row card-top">
         <span class="category grow">
           <Icon name={e.category} size={16} />

@@ -59,7 +59,7 @@ function clampInt(raw: string, fallback: number, min: number, max: number): numb
 export function Generator({ data, seed, clearSeed, connections, models, busy, generate, cancel }: Props) {
   const [b, set] = useState<Brief>(() => ({
     ...data.world.author,
-    moment: seed ? 'scene' : (data.suggestion?.kind ?? 'scene'),
+    moment: seed ? 'scene' : (data.suggestion?.kind ?? (data.world.entries.length ? 'scene' : 'opening')),
     categories: [...categories],
     perCategory: 1,
     focus: seed ? `Weave connected lore around "${seed.title}".` : '',
@@ -77,6 +77,7 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
   const [choices, setChoices] = useState<Model[]>()
   const [modelIssue, setModelIssue] = useState('')
   const [sparkOffset, setSparkOffset] = useState(0)
+  const [maxTokensText, setMaxTokensText] = useState(() => String(data.world.author.maxTokens))
   const connection = profiles?.find((p) => p.id === b.connection)
   const includedCount = data.world.entries.filter((e) => e.inGeneration).length
 
@@ -410,7 +411,10 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                       type="button"
                       class="pill"
                       aria-pressed={b.maxTokens === opt.value}
-                      onClick={() => patch({ maxTokens: opt.value })}
+                      onClick={() => {
+                        setMaxTokensText(String(opt.value))
+                        patch({ maxTokens: opt.value })
+                      }}
                     >
                       {opt.label}
                     </button>
@@ -422,10 +426,19 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                   min={0}
                   max={65536}
                   step={256}
-                  value={b.maxTokens}
+                  value={maxTokensText}
                   onInput={(e) => {
-                    const n = Number.parseInt(e.currentTarget.value, 10)
-                    patch({ maxTokens: Number.isNaN(n) ? 0 : Math.max(0, Math.min(65536, n)) })
+                    const raw = e.currentTarget.value
+                    setMaxTokensText(raw)
+                    if (raw.trim() === '') {
+                      patch({ maxTokens: 0 })
+                      return
+                    }
+                    const n = Number.parseInt(raw, 10)
+                    if (!Number.isNaN(n)) patch({ maxTokens: Math.max(0, Math.min(65536, n)) })
+                  }}
+                  onBlur={() => {
+                    if (maxTokensText.trim() === '') setMaxTokensText('0')
                   }}
                 />
                 <p class="hint">
