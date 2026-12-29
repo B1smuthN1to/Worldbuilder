@@ -1,6 +1,11 @@
 // @bun
 // src/moments.ts
-var moments = { opening: "Opening", scene: "Ongoing scene", skip: "Time skip" };
+var moments = {
+  opening: "Opening",
+  scene: "Ongoing scene",
+  skip: "Time skip",
+  capture: "Capture canon"
+};
 var duration = String.raw`(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|many|a few|a couple of)\s+)?(?:hours?|days?|weeks?|months?|seasons?|summers?|winters?|years?|decades?|centuries)`;
 var jumps = [
   new RegExp(String.raw`\b${duration}\s+(?:later|pass(?:ed|es)?|(?:had|have|has)\s+(?:passed|gone by)|went by)\b`, "i"),
@@ -45,7 +50,8 @@ Connect entries through specific names, places and consequences. Every item must
 var direction = {
   opening: "Establish a past that makes the opening possible. Give the first scene a lived-in place, a relationship with history, or a local custom with stakes. Do not advance the scene.",
   scene: "Deepen a thread already present in the current scene. Supply an overlooked cause, a useful connection, or a local perspective. Keep the clock still. Do not predict the next action.",
-  skip: "Bridge the stated interval. Contrast before and after: what changed offstage, what endured, and who adapted at what cost? Scale change to the elapsed time. Show the traces left at the return, not a scene-by-scene recap. If the interval is ambiguous, keep dates relative."
+  skip: "Bridge the stated interval. Contrast before and after: what changed offstage, what endured, and who adapted at what cost? Scale change to the elapsed time. Show the traces left at the return, not a scene-by-scene recap. If the interval is ambiguous, keep dates relative.",
+  capture: "Extract canon directly from the recent conversation. Distill already-mentioned people, places, organizations, customs, or events into compact reference entries for future recall. Stay strictly faithful to what appeared or was clearly implied in the turns; do not invent unrelated new cast, twists, or future plot."
 };
 var freedom = {
   close: "Stay with established people, places and conflicts. Develop missing history rather than introducing a new cast or unrelated plot.",
@@ -55,14 +61,35 @@ var freedom = {
 
 // src/world.ts
 var categories = ["history", "characters", "groups"];
+var names = { history: "History", characters: "Characters", groups: "Groups" };
+var reasoningModes = ["inherit", "off", "low", "medium", "high"];
+function defaultAuthor() {
+  return {
+    connection: "",
+    model: "",
+    freedom: "balanced",
+    recent: true,
+    character: true,
+    reasoning: "inherit",
+    includeLore: true,
+    newInGeneration: true,
+    maxTokens: 0,
+    contextTurns: 12,
+    turnChars: 1200,
+    loreBudget: 16000,
+    cardChars: 6000
+  };
+}
 function emptyWorld() {
   return {
     version: 1,
     revision: 0,
     entries: [],
     dismissed: "",
+    tone: "",
+    customPreset: "",
     prefs: { inject: true, suggest: true, lookback: 6, matches: 6 },
-    author: { connection: "", model: "", freedom: "balanced", recent: true, character: true }
+    author: defaultAuthor()
   };
 }
 function check(ok, message) {
@@ -73,8 +100,8 @@ function field(input, max, label, optional = false) {
   check(typeof input === "string" && (optional || input.trim()) && input.trim().length <= max, `${label} must be ${optional ? "at most" : "between 1 and"} ${max} characters.`);
   return input.trim();
 }
-function numberIn(value, min, max) {
-  check(Number.isInteger(value) && value >= min && value <= max, `Choose a number from ${min} to ${max}.`);
+function numberIn(value, min, max, label = "Value") {
+  check(Number.isInteger(value) && value >= min && value <= max, `${label} must be an integer from ${min} to ${max}.`);
   return value;
 }
 function flag(value) {
@@ -85,24 +112,47 @@ function preferences(p) {
   return {
     inject: flag(p.inject),
     suggest: flag(p.suggest),
-    lookback: numberIn(p.lookback, 1, 12),
-    matches: numberIn(p.matches, 1, 20)
+    lookback: numberIn(p.lookback, 1, 12, "Recent turns"),
+    matches: numberIn(p.matches, 1, 20, "Scene match limit")
+  };
+}
+function readAuthor(input, requireConnection = false) {
+  const base = defaultAuthor();
+  const a = { ...base, ...input ?? {} };
+  check(Object.hasOwn(freedom, a.freedom), "Choose a valid creative scope.");
+  check(reasoningModes.includes(a.reasoning), "Choose a valid thinking level.");
+  const maxTokens = a.maxTokens === 0 ? 0 : numberIn(a.maxTokens, 256, 65536, "Max output tokens");
+  return {
+    connection: field(a.connection, 200, "Connection", !requireConnection),
+    model: field(a.model, 300, "Model ID", true),
+    freedom: a.freedom,
+    recent: flag(a.recent),
+    character: flag(a.character),
+    reasoning: a.reasoning,
+    includeLore: flag(a.includeLore),
+    newInGeneration: flag(a.newInGeneration),
+    maxTokens,
+    contextTurns: numberIn(a.contextTurns, 1, 40, "Recent turns limit"),
+    turnChars: numberIn(a.turnChars, 200, 6000, "Characters per turn"),
+    loreBudget: numberIn(a.loreBudget, 0, 64000, "Existing lore budget"),
+    cardChars: numberIn(a.cardChars, 500, 16000, "Character card budget")
   };
 }
 function readBrief(b) {
-  check(b && Object.hasOwn(moments, b.moment) && Object.hasOwn(freedom, b.freedom), "Choose a story moment and creative scope.");
+  check(b && Object.hasOwn(moments, b.moment), "Choose a story moment.");
   check(Array.isArray(b.categories) && b.categories.length && b.categories.every((c) => categories.includes(c)), "Choose at least one category.");
+  const author = readAuthor(b, true);
   return {
-    connection: field(b.connection, 200, "Connection"),
-    model: field(b.model, 300, "Model ID", true),
+    ...author,
     moment: b.moment,
-    elapsed: b.moment === "skip" ? field(b.elapsed, 160, "Time elapsed", true) : "",
-    freedom: b.freedom,
-    recent: flag(b.recent),
-    character: flag(b.character),
+    elapsed: b.moment === "skip" ? field(b.elapsed ?? "", 160, "Time elapsed", true) : "",
+    era: field(b.era ?? "", 80, "Era label", true),
     categories: [...new Set(b.categories)],
-    perCategory: numberIn(b.perCategory, 1, 3),
-    focus: field(b.focus, 2400, "Writing brief", true)
+    perCategory: numberIn(b.perCategory, 1, 3, "Entries per category"),
+    focus: field(b.focus ?? "", 2400, "Writing brief", true),
+    seedId: b.seedId ? field(b.seedId, 160, "Seed entry", true) : undefined,
+    tone: field(b.tone ?? "", 600, "World tone", true),
+    customPreset: field(b.customPreset ?? "", 8000, "Custom writing preset", true)
   };
 }
 function draft(input) {
@@ -114,8 +164,10 @@ function draft(input) {
     title: field(input.title, 120, "Title"),
     text: field(input.text, 2400, "Lore"),
     keywords: [...new Set(words.map((word) => field(word, 80, "Keyword")))],
-    enabled: flag(input.enabled),
-    pinned: flag(input.pinned)
+    enabled: flag(input.enabled ?? true),
+    pinned: flag(input.pinned ?? false),
+    inGeneration: flag(input.inGeneration ?? true),
+    era: field(input.era ?? "", 80, "Era label", true)
   };
 }
 function identity(e) {
@@ -124,12 +176,28 @@ function identity(e) {
 function readStored(raw) {
   const w = raw;
   check(w?.version === 1 && Number.isSafeInteger(w.revision) && Array.isArray(w.entries) && w.author, "This world is unreadable or from another version. No changes were made.");
-  preferences(w.prefs);
-  for (const entry of w.entries) {
+  const prefs = preferences(w.prefs);
+  const author = readAuthor(w.author, false);
+  const entries = w.entries.map((entry) => {
     check(typeof entry?.id === "string", "Invalid stored entry.");
-    draft(entry);
-  }
-  return w;
+    const normalized = draft(entry);
+    return {
+      ...normalized,
+      id: entry.id,
+      origin: entry.origin === "generated" || entry.origin === "imported" ? entry.origin : "manual",
+      ...entry.batch ? { batch: entry.batch } : {}
+    };
+  });
+  return {
+    version: 1,
+    revision: w.revision,
+    entries,
+    prefs,
+    author,
+    dismissed: typeof w.dismissed === "string" ? w.dismissed : "",
+    tone: typeof w.tone === "string" ? field(w.tone, 600, "World tone", true) : "",
+    customPreset: typeof w.customPreset === "string" ? field(w.customPreset, 8000, "Custom writing preset", true) : ""
+  };
 }
 function extractJsonObject(raw) {
   const cleaned = raw.replace(/<(?:think|thought|thinking)>[\s\S]*?<\/(?:think|thought|thinking)>/gi, "").trim();
@@ -144,14 +212,20 @@ function extractJsonObject(raw) {
     return cleaned.slice(start, end + 1);
   return cleaned;
 }
-function parseEntries(content, b, existing) {
+function parseEntries(content, b, existing, era = "") {
   try {
     const json = extractJsonObject(content);
     const rows = JSON.parse(json)?.entries;
     check(Array.isArray(rows) && rows.length === b.perCategory * b.categories.length, "Wrong entry count.");
     const seen = new Set(existing.map(identity));
     const entries = rows.map((row) => {
-      const e = draft({ ...row, enabled: true, pinned: false });
+      const e = draft({
+        ...row,
+        enabled: true,
+        pinned: false,
+        inGeneration: b.newInGeneration,
+        era
+      });
       check(e.keywords.length > 0, "Missing keywords.");
       check(!seen.has(identity(e)), "Repeated title.");
       seen.add(identity(e));
@@ -238,38 +312,90 @@ function inject(world, messages) {
 }
 
 // src/generation.ts
-function generationMessages(world, b, turns, card) {
-  const context = b.recent ? turns.filter((t) => !t.hidden && t.role !== "system").slice(-12).map((t) => ({ speaker: t.role, text: t.content.slice(-1200) })) : [];
-  const character = b.character && card ? {
+function sliceCard(card, budget) {
+  const d = Math.max(150, Math.floor(budget * 0.5));
+  const s = Math.max(150, Math.floor(budget * 0.3));
+  const p = Math.max(100, budget - d - s);
+  return {
     name: card.name,
-    description: card.description.slice(0, 3000),
-    personality: card.personality.slice(0, 1200),
-    scenario: card.scenario.slice(0, 1800)
-  } : undefined;
-  const priority = new Set(recall({ ...world, prefs: { ...world.prefs, inject: true } }, [...context.map((t) => t.text), b.focus].filter(Boolean)).map((m) => m.id));
-  const canon = world.entries.filter((e) => e.enabled).sort((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)));
+    description: card.description.slice(0, d),
+    personality: card.personality.slice(0, p),
+    scenario: card.scenario.slice(0, s)
+  };
+}
+function collectLore(world, a, signals, excludeId, seedId) {
+  if (!a.includeLore || a.loreBudget <= 0)
+    return [];
+  const priority = new Set(recall({ ...world, prefs: { ...world.prefs, inject: true } }, signals).map((m) => m.id));
+  const canon = world.entries.filter((e) => e.inGeneration && e.id !== excludeId && e.id !== seedId).sort((x, y) => Number(priority.has(y.id)) - Number(priority.has(x.id)));
   const records = [];
-  let remaining = 16000;
-  for (const { title, text, category } of canon) {
+  let remaining = a.loreBudget;
+  for (const { title, text, category, era } of canon) {
     if (title.length + text.length > remaining)
       continue;
-    records.push({ title, text, category });
+    records.push({ title, text, category, ...era ? { era } : {} });
     remaining -= title.length + text.length;
   }
+  return records;
+}
+function generationMessages(world, b, turns, card) {
+  const context = b.recent ? turns.filter((t) => !t.hidden && t.role !== "system").slice(-b.contextTurns).map((t) => ({ speaker: t.role, text: t.content.slice(-b.turnChars) })) : [];
+  const character = b.character && card ? sliceCard(card, b.cardChars) : undefined;
+  const seed = b.seedId ? world.entries.find((e) => e.id === b.seedId) : undefined;
+  const records = collectLore(world, b, [...context.map((t) => t.text), b.focus, seed?.title ?? "", seed?.text ?? ""].filter(Boolean), undefined, seed?.id);
+  const basePrompt = b.customPreset.trim() || preset;
+  const toneBlock = b.tone.trim() ? `
+World tone & lens: ${b.tone.trim()}` : "";
+  const seedBlock = seed ? `
+Anchor entry: Build directly around "${seed.title}" (${seed.category}). Interweave every new entry with its consequences, relationships, rivals, or origins.` : "";
   const output = `Write exactly ${b.perCategory} new ${b.perCategory === 1 ? "entry" : "entries"} for EACH of these categories only: ${b.categories.join(", ")} (${b.categories.length * b.perCategory} total). Use these exact lowercase category keys. Each entry needs a unique title, 2\u20134 concise sentences of lore (under 100 words), and 2\u20135 specific activation keywords or short phrases. Include a name, alias or place from the current scene as a keyword where relevant. Avoid generic triggers. Use the language of the story unless the brief requests otherwise.
 Return one valid JSON object only. Schema example (replace all example values): {"entries":[{"category":"${b.categories[0]}","title":"Distinctive title","text":"Self-contained finished lore.","keywords":["name","place"]}]}`;
   return [
-    { role: "system", content: `${preset}
+    {
+      role: "system",
+      content: `${basePrompt}
 
 ${direction[b.moment]}
-${freedom[b.freedom]}
+${freedom[b.freedom]}${toneBlock}${seedBlock}
 
-${output}` },
+${output}`
+    },
     {
       role: "user",
       content: JSON.stringify({
         brief: b.focus,
         interval: b.elapsed || undefined,
+        anchorEntry: seed ? { category: seed.category, title: seed.title, text: seed.text, keywords: seed.keywords } : undefined,
+        character,
+        establishedLore: records,
+        recentTurns: context
+      })
+    }
+  ];
+}
+function rerollMessages(world, target, a, turns, card) {
+  const context = a.recent ? turns.filter((t) => !t.hidden && t.role !== "system").slice(-a.contextTurns).map((t) => ({ speaker: t.role, text: t.content.slice(-a.turnChars) })) : [];
+  const character = a.character && card ? sliceCard(card, a.cardChars) : undefined;
+  const records = collectLore(world, a, [...context.map((t) => t.text), target.title, target.text].filter(Boolean), target.id);
+  const basePrompt = world.customPreset.trim() || preset;
+  const toneBlock = world.tone.trim() ? `
+World tone & lens: ${world.tone.trim()}` : "";
+  const output = `Write exactly 1 fresh replacement entry for the category "${target.category}" to replace the previous draft shown in replacedDraft. Offer a distinct angle, fresher detail, or tighter connection to the world\u2014do not repeat the previous title or wording. Give it a unique title, 2\u20134 concise sentences (under 100 words), and 2\u20135 specific activation keywords.
+Return one valid JSON object only: {"entries":[{"category":"${target.category}","title":"Distinctive title","text":"Self-contained finished lore.","keywords":["name","place"]}]}`;
+  return [
+    {
+      role: "system",
+      content: `${basePrompt}
+
+${direction.scene}
+${freedom[a.freedom]}${toneBlock}
+
+${output}`
+    },
+    {
+      role: "user",
+      content: JSON.stringify({
+        replacedDraft: { category: target.category, title: target.title, text: target.text },
         character,
         establishedLore: records,
         recentTurns: context
@@ -284,10 +410,21 @@ var worldFile = (id) => `worlds/${id}.json`;
 var conflict = "This world has changed. Reload it before trying again.";
 var blockedFinish = /safety|content_filter|prohibited|recitation|refusal|block/i;
 var lengthFinish = /length|max_tokens/i;
-function outputBudget(totalEntries, connection) {
+function reasoningOverride(mode) {
+  if (mode === "inherit")
+    return;
+  if (mode === "off")
+    return { source: "off" };
+  return { source: "custom", apiReasoning: true, effort: mode };
+}
+function outputBudget(totalEntries, connection, mode, customMaxTokens) {
+  if (customMaxTokens > 0)
+    return customMaxTokens;
   const base = 2048 + totalEntries * 600;
+  if (mode === "off")
+    return Math.max(4096, base);
   const bound = connection.reasoning_bindings?.settings;
-  const effort = bound?.apiReasoning ? bound.reasoningEffort : undefined;
+  const effort = mode !== "inherit" ? mode : bound?.apiReasoning ? bound.reasoningEffort : undefined;
   const floor = effort === "max" ? 40960 : effort === "high" ? 20480 : effort === "medium" ? 12288 : 8192;
   return Math.max(floor, base);
 }
@@ -327,7 +464,7 @@ async function collectRawStream(api, input, signal) {
     ...stop_details ? { stop_details } : {}
   };
 }
-async function generateWithFallback(api, baseInput, totalEntries, signal) {
+async function generateWithFallback(api, baseInput, totalEntries, customMaxTokens, signal) {
   signal.throwIfAborted();
   const first = await api.generate.raw(baseInput);
   signal.throwIfAborted();
@@ -345,7 +482,7 @@ async function generateWithFallback(api, baseInput, totalEntries, signal) {
     reasoning: { source: "off" },
     parameters: {
       ...baseInput.parameters,
-      max_tokens: Math.max(4096, 2048 + totalEntries * 600)
+      max_tokens: customMaxTokens > 0 ? customMaxTokens : Math.max(4096, 2048 + totalEntries * 600)
     }
   };
   let second;
@@ -369,9 +506,20 @@ async function generateWithFallback(api, baseInput, totalEntries, signal) {
   }
   const reason = stopReason(second) || stopReason(first);
   if (reasoningExhausted || Boolean(second?.reasoning?.trim()) || lengthFinish.test(second?.finish_reason || "")) {
-    throw new Error(`The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ""}. Try another model, a smaller batch, or lower reasoning effort on this connection.`);
+    throw new Error(`The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ""}. Try raising Max output tokens, setting Thinking to Off, or choosing a smaller batch.`);
   }
   throw new Error(`The model returned no text${reason ? ` (${reason})` : ""}. Try another model or a smaller batch.`);
+}
+function defaultEra(b) {
+  if (b.era.trim())
+    return b.era.trim();
+  if (b.moment === "skip")
+    return b.elapsed.trim() || "After the time skip";
+  if (b.moment === "opening")
+    return "Before the opening";
+  if (b.moment === "capture")
+    return "Captured from chat";
+  return "Ongoing scene";
 }
 function register(api) {
   const writes = new Map;
@@ -422,6 +570,39 @@ function register(api) {
       case "preferences":
         w.prefs = preferences(action.prefs);
         break;
+      case "worldMeta":
+        check(typeof action.tone === "string" && action.tone.trim().length <= 600, "World tone is too long.");
+        check(typeof action.customPreset === "string" && action.customPreset.trim().length <= 8000, "Custom writing preset is too long.");
+        w.tone = action.tone.trim();
+        w.customPreset = action.customPreset.trim();
+        break;
+      case "bulk": {
+        check(Array.isArray(action.ids) && action.ids.length > 0, "Select at least one entry.");
+        const targets = new Set(action.ids);
+        let changed = 0;
+        for (const e of w.entries) {
+          if (!targets.has(e.id))
+            continue;
+          if (typeof action.patch.enabled === "boolean")
+            e.enabled = action.patch.enabled;
+          if (typeof action.patch.inGeneration === "boolean")
+            e.inGeneration = action.patch.inGeneration;
+          if (typeof action.patch.pinned === "boolean")
+            e.pinned = action.patch.pinned;
+          changed++;
+        }
+        check(changed > 0, conflict);
+        break;
+      }
+      case "restore": {
+        const prev = action.entry;
+        check(typeof prev?.id === "string", "Invalid entry to restore.");
+        const data = draft(prev);
+        const existing = w.entries.find((e) => e.id === prev.id);
+        check(existing, conflict);
+        Object.assign(existing, data, { origin: prev.origin, batch: prev.batch });
+        break;
+      }
       case "undo":
         check(action.batch && w.entries.some((e) => e.batch === action.batch), conflict);
         w.entries = w.entries.filter((e) => e.batch !== action.batch);
@@ -455,29 +636,56 @@ function register(api) {
     }
     const info = await api.chats.get(chat, userId);
     check(info && info.id === chat, "Chat unavailable. Open a chat and grant Chats permission.");
+    const desiredTail = command.type === "generate" ? Math.max(16, (command.brief?.contextTurns ?? 12) + 8) : command.type === "reroll" ? 48 : 16;
     let turns = [];
     let warning = "";
     try {
       turns = (await api.chat.getMessages(chat, {
-        tail: 16,
+        tail: desiredTail,
         light: true,
         includeExtra: false,
         ownMetadataOnly: true
-      })).filter((t) => !t.hidden && t.role !== "system").slice(-12);
+      })).filter((t) => !t.hidden && t.role !== "system");
     } catch {
       warning = "Recent turns unavailable. Check Chat Mutation permission for scene suggestions and preview.";
     }
+    const previewTurns = turns.slice(-12);
     function snapshot(world) {
       return {
         world,
         name: info.name || "Untitled chat",
         warning,
-        suggestion: !warning && world.prefs.suggest ? suggest(turns, !!world.entries.length, world.dismissed) : null,
-        preview: recall(world, turns.map((t) => t.content))
+        suggestion: !warning && world.prefs.suggest ? suggest(previewTurns, !!world.entries.length, world.dismissed) : null,
+        preview: recall(world, previewTurns.map((t) => t.content))
       };
     }
     if (command.type === "load")
       return { snapshot: snapshot(await load(chat, userId)) };
+    if (command.type === "exportBook") {
+      check(api.world_books && typeof api.world_books.create === "function", "World Book export requires World Books permission. Enable it in Lumiverse Extensions.");
+      const w = await load(chat, userId);
+      const list = command.includeDisabled ? w.entries : w.entries.filter((e) => e.enabled);
+      check(list.length > 0, "No entries available to export to a World Book.");
+      const name = (command.name || "").trim().slice(0, 120) || `Worldbuilder \xB7 ${info.name || "World"}`;
+      const book = await api.world_books.create({
+        name,
+        description: `Exported from Worldbuilder (${info.name || "chat"}).${w.tone ? ` Tone: ${w.tone}` : ""}`
+      }, userId);
+      let order = 100;
+      for (const e of list) {
+        const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))];
+        await api.world_books.entries.create(book.id, {
+          comment: `[${names[e.category]}] ${e.title}${e.era ? ` \xB7 ${e.era}` : ""}`,
+          key: keys,
+          content: e.text,
+          constant: e.pinned,
+          disabled: !e.enabled,
+          match_whole_words: true,
+          order_value: order--
+        }, userId);
+      }
+      return { book: { id: book.id, name: book.name, count: list.length } };
+    }
     async function commit(change, revision, signal) {
       return locked(key, async () => {
         const w = await load(chat, userId);
@@ -489,14 +697,56 @@ function register(api) {
         return { snapshot: snapshot(w) };
       });
     }
-    if (command.type !== "generate")
+    if (command.type !== "generate" && command.type !== "reroll") {
       return commit((w) => mutate(w, command), command.revision);
+    }
     check(signal, "No generation session.");
     signal.throwIfAborted();
-    const b = readBrief(command.brief);
-    check(!b.recent || !warning, warning);
     const w = await load(chat, userId);
     check(w.revision === command.revision, conflict);
+    if (command.type === "reroll") {
+      const target = w.entries.find((e) => e.id === command.id);
+      check(target, conflict);
+      const previous = structuredClone(target);
+      const a = w.author;
+      let connection = a.connection ? await api.connections.get(a.connection, userId) : null;
+      if (!connection) {
+        const list = await api.connections.list(userId);
+        connection = list.find((c) => c.is_default) ?? list[0] ?? null;
+      }
+      check(connection, "Save an LLM connection in Lumiverse to reroll entries.");
+      const model = a.model || connection.model;
+      check(model, "Choose or enter a model ID in Generate lore first.");
+      const card = a.character && info.character_id ? await api.characters.get(info.character_id, userId) : null;
+      const input = {
+        type: "raw",
+        userId,
+        connection_id: connection.id,
+        provider: connection.provider,
+        model,
+        messages: rerollMessages(w, target, a, turns, card),
+        reasoning: reasoningOverride(a.reasoning),
+        signal,
+        parameters: { max_tokens: outputBudget(1, connection, a.reasoning, a.maxTokens) }
+      };
+      const content = await generateWithFallback(api, input, 1, a.maxTokens, signal);
+      const [replacement] = parseEntries(content, { categories: [target.category], perCategory: 1, newInGeneration: target.inGeneration }, w.entries, target.era);
+      const res = await commit(async (current) => {
+        const slot = current.entries.find((e) => e.id === target.id);
+        check(slot, conflict);
+        Object.assign(slot, {
+          ...replacement,
+          enabled: slot.enabled,
+          pinned: slot.pinned,
+          inGeneration: slot.inGeneration,
+          era: slot.era,
+          origin: "generated"
+        });
+      }, command.revision, signal);
+      return { ...res, previous };
+    }
+    const b = readBrief(command.brief);
+    check(!b.recent || !warning, warning);
     const connection = await api.connections.get(b.connection, userId);
     check(connection, "That connection is no longer available. Choose another saved connection.");
     const model = b.model || connection.model;
@@ -510,11 +760,13 @@ function register(api) {
       provider: connection.provider,
       model,
       messages: generationMessages(w, b, turns, card),
+      reasoning: reasoningOverride(b.reasoning),
       signal,
-      parameters: { max_tokens: outputBudget(totalEntries, connection) }
+      parameters: { max_tokens: outputBudget(totalEntries, connection, b.reasoning, b.maxTokens) }
     };
-    const content = await generateWithFallback(api, input, totalEntries, signal);
-    const rows = parseEntries(content, b, w.entries);
+    const content = await generateWithFallback(api, input, totalEntries, b.maxTokens, signal);
+    const era = defaultEra(b);
+    const rows = parseEntries(content, b, w.entries, era);
     const batch = await id();
     const added = await Promise.all(rows.map(async (row) => ({ ...row, id: await id(), origin: "generated", batch })));
     return await commit(async (current) => {
@@ -523,14 +775,24 @@ function register(api) {
         model: b.model,
         freedom: b.freedom,
         recent: b.recent,
-        character: b.character
+        character: b.character,
+        reasoning: b.reasoning,
+        includeLore: b.includeLore,
+        newInGeneration: b.newInGeneration,
+        maxTokens: b.maxTokens,
+        contextTurns: b.contextTurns,
+        turnChars: b.turnChars,
+        loreBudget: b.loreBudget,
+        cardChars: b.cardChars
       };
+      current.tone = b.tone;
+      current.customPreset = b.customPreset;
       current.entries.unshift(...added);
       current.dismissed = snapshot(w).suggestion?.key ?? w.dismissed;
     }, command.revision, signal);
   }
   async function dispatch(req, userId) {
-    if (req.command.type !== "generate")
+    if (req.command.type !== "generate" && req.command.type !== "reroll")
       return handle(req, userId);
     const key = `${userId}:${req.chat}`;
     check(!jobs.has(key), "This chat already has a generation in progress.");

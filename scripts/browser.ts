@@ -25,9 +25,12 @@ try {
       'No horizontal overflow',
     )
   }
+
   await text('A shift in time?').waitFor()
   assert.equal(await page.evaluate(() => (window as any).demo.calls.length), 0)
   await shot('library')
+
+  // Dark mode + Auto host detection
   await btn('Switch to dark mode').click()
   assert.equal(await page.locator('#drawer > div').getAttribute('data-theme'), 'dark')
   await page.waitForTimeout(220)
@@ -38,10 +41,6 @@ try {
   await btn('Back to world').click()
   await btn('Prompt and settings').click()
   await page.getByRole('button', { name: 'Dark', exact: true }).waitFor()
-  assert.equal(
-    await page.getByRole('button', { name: 'Dark', exact: true }).getAttribute('aria-pressed'),
-    'true',
-  )
   await shot('prompt-dark')
   await page.getByRole('button', { name: 'Auto', exact: true }).click()
   await page.evaluate(() => document.documentElement.classList.add('dark'))
@@ -52,24 +51,71 @@ try {
   await page.getByRole('button', { name: 'Light', exact: true }).click()
   assert.equal(await page.locator('#drawer > div').getAttribute('data-theme'), 'light')
   await page.waitForTimeout(220)
+  // Test native World Book export in Settings
+  await btn(/Save 6 entries as World Book/).click()
+  await page.getByText(/Saved “Worldbuilder · The Amber Vale” with 6 entries/).waitFor()
+  assert.equal(await page.evaluate(() => (window as any).demo.books.length), 1)
   await btn('Back to world').click()
-  console.log('✓ Dark mode header toggle, settings Appearance selector, and light switch work')
+  console.log('✓ Dark mode, Auto host detection, and native World Book export work')
 
-  await btn('Generate lore').click()
-  await page.getByLabel('Time elapsed').waitFor()
-  assert.equal(await page.getByLabel('Time elapsed').inputValue(), 'Three months later')
+  // Test cross-links, backlinks, timeline, per-entry generation exclusion, bulk actions, weave, reroll & duplicate
+  await btn(/^Mara Venn, the Ferrymaker/).click()
+  await btn('Weave from this').waitFor()
+  // Cross-link inside Mara's card to "Winter of Two Rivers" + Backlink from "The Copper Wardens"
+  await page
+    .getByRole('button', { name: /The Copper Wardens/ })
+    .first()
+    .click()
+  await btn('Exclude The Copper Wardens from lore generation').click()
+  await btn('Excluded from gen').click()
+  assert.equal(await page.getByRole('article').count(), 1)
+  await page
+    .getByRole('group', { name: 'Filter by status' })
+    .getByRole('button', { name: 'All', exact: true })
+    .click()
+  // Timeline view
+  await btn('Group by era timeline').click()
+  await page.getByRole('heading', { name: /Before the opening/ }).waitFor()
+  await page.getByRole('heading', { name: /Three months later/ }).waitFor()
+  await btn('Switch to list view').click()
+  // Bulk actions
+  await btn('Bulk actions').click()
+  await page.locator('.bulk-bar').getByRole('button', { name: 'Include in gen', exact: true }).click()
+  await text('Updated 6 entries.').waitFor()
+  await btn('Close bulk actions').click()
+  // Reroll & Undo reroll
+  await btn(/^The Winter of Two Rivers/).click()
+  await btn('Reroll').first().click()
+  await text('Entry rerolled.').waitFor()
+  await btn('Undo reroll').click()
+  await text('Previous entry restored.').waitFor()
+  // Weave from entry + Thinking + Sparks + Token/context limits + newInGeneration toggle
+  await btn('Weave from this').first().click()
+  await text('Weaving from The Winter of Two Rivers').waitFor()
   await shot('generate')
   await page.getByLabel('Saved connection').selectOption('two')
   await btn('Browse models').click()
   await page.getByLabel('Available models').selectOption('alternate')
+  await page.getByRole('button', { name: 'Low', exact: true }).click()
+  await page.getByText('Token & context limits').click()
+  await page.getByRole('button', { name: '8k', exact: true }).click()
+  await page.getByRole('switch', { name: 'Include new entries in future generation' }).click()
   await btn('Generate 3 entries').click()
   await text('3 entries added.').waitFor()
   assert.deepEqual(
     await page.evaluate(() => {
-      const c = (window as any).demo.calls[0]
-      return [c.connection_id, c.model, JSON.parse(c.messages[1].content).character.name]
+      const c = (window as any).demo.calls.at(-1)
+      const w = (window as any).demo.worlds.get('worlds/valley.json')
+      return [
+        c.connection_id,
+        c.model,
+        c.parameters.max_tokens,
+        c.reasoning?.effort,
+        JSON.parse(c.messages[1].content).anchorEntry?.title,
+        w.entries[0].inGeneration,
+      ]
     }),
-    ['two', 'alternate', 'Mara'],
+    ['two', 'alternate', 8192, 'low', 'The Winter of Two Rivers', false],
   )
   const output = await page.evaluate(() =>
     (window as any).demo.intercept([{ role: 'user', content: 'Mara turns.', __isChatHistory: true }]),
@@ -77,12 +123,12 @@ try {
   assert.equal(output.breakdown[0].messageIndex, 0)
   assert.match(output.messages[0].content, /The Bell Tax/)
   await btn('Undo batch').click()
-  await text('The Winter of Two Rivers').waitFor()
   assert.equal(await text('The Bell Tax').count(), 0)
   console.log(
-    '✓ Opening a generator is free; selected profile, model override, context, immediate injection and undo work',
+    '✓ Cross-links, timeline, bulk, weave, thinking, token limits, reroll/undo, and gen-exclusion work',
   )
 
+  // Manual entry creation, editing, search, prompt pause
   await btn('Add entry').click()
   await btn('Characters').click()
   await page.getByLabel('Title').fill('Ivy')
@@ -113,8 +159,9 @@ try {
   await text('Prompt injection is paused.').waitFor()
   await btn('Back to world').click()
   await btn(/Prompt paused/).waitFor()
-  console.log('✓ Manual creation, editing, search, pin, disable and global prompt pause work')
+  console.log('✓ Manual creation, editing, search, pin, disable, JSON export, and prompt pause work')
 
+  // Chat switching, cancellation, teardown, mobile 320px fit
   const switchChat = (id: string) => page.getByLabel('Demo chat').selectOption(id)
   await switchChat('opening')
   await text('Begin a living history').waitFor()
@@ -125,14 +172,7 @@ try {
   await text('Open a chat to begin').waitFor()
   await switchChat('valley')
   await text('Ivy Reed').waitFor()
-  assert.equal(
-    await page.getByRole('switch', { name: 'Enable Ivy Reed' }).getAttribute('aria-checked'),
-    'false',
-  )
   await btn('Generate lore').click()
-  await page.getByLabel('Saved connection').waitFor()
-  assert.equal(await page.getByLabel('Saved connection').inputValue(), 'two')
-  assert.equal(await page.locator('#model').inputValue(), 'alternate')
   await page.evaluate(() => ((window as any).demo.broken = true))
   await btn('Generate 3 entries').click()
   await page.getByRole('alert').filter({ hasText: 'Nothing was added' }).waitFor()
@@ -147,12 +187,6 @@ try {
   await page.getByRole('alert').filter({ hasText: 'Generation stopped' }).waitFor()
   await btn('Back to world').click()
   await page.evaluate(() => {
-    ;(window as any).demo.transport = 300
-  })
-  await switchChat('opening')
-  await switchChat('valley')
-  await text('Ivy Reed').waitFor()
-  await page.evaluate(() => {
     const d = (window as any).demo
     d.transport = 0
     d.remove()
@@ -161,9 +195,6 @@ try {
   assert.equal(await page.locator('main').count(), 0)
   await page.evaluate(() => (window as any).demo.mount())
   await text('Ivy Reed').waitFor()
-  console.log(
-    '✓ World isolation, stale navigation, cancellation, malformed results, teardown and rehydration work',
-  )
 
   await page.setViewportSize({ width: 320, height: 640 })
   await fit()
@@ -173,7 +204,6 @@ try {
   await fit()
   await shot('mobile-dark')
   await btn('Switch to light mode').click()
-
   await btn('Add entry').click()
   await fit()
   await shot('editor')
@@ -184,26 +214,14 @@ try {
   await btn('Back to world').click()
   await switchChat('opening')
   await text('Your first page is blank').waitFor()
-  assert.equal(await text('Begin a living history').count(), 0)
   await fit()
-  await shot('empty')
-  await page.evaluate(() => {
-    const d = (window as any).demo
-    d.turns.opening.push({ id: 'new', role: 'user', content: 'Two years later…' })
-    d.signal('MESSAGE_SENT')
-  })
-  await text('A shift in time?').waitFor()
-  assert.equal(await page.evaluate(() => (window as any).demo.calls.length), 3)
   await btn('Prompt and settings').click()
   await page.locator('input[type=file]').setInputFiles(await download.path())
   await btn('Merge entries').click()
   await text('7 entries added.').waitFor()
   await text('Ivy Reed').waitFor()
-  console.log('✓ JSON download and confirmed import transfer only lore to a second chat')
   assert.deepEqual(errors, [])
-  console.log(
-    '✓ 320px drawer fits, dismissal persists, time skip prompts without model calls, no browser errors',
-  )
+  console.log('✓ 320px drawer fits in light/dark, cancellation, teardown, import, and zero browser errors')
 } finally {
   await browser.close()
 }

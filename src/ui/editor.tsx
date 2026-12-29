@@ -15,23 +15,28 @@ const prompts = {
 }
 export function Editor({
   entry,
+  initial,
   category,
   save,
   remove,
   busy,
 }: {
   entry?: Entry
+  initial?: Draft
   category: Category
   save: (entry: Draft) => void
   remove: () => void
   busy: boolean
 }) {
-  const [c, pick] = useState(entry?.category ?? category)
-  const [title, setTitle] = useState(entry?.title ?? '')
-  const [text, setText] = useState(entry?.text ?? '')
-  const [words, setWords] = useState(entry?.keywords.join(', ') ?? '')
-  const [enabled, enable] = useState(entry?.enabled ?? true)
-  const [pinned, pin] = useState(entry?.pinned ?? false)
+  const source = entry ?? initial
+  const [c, pick] = useState(source?.category ?? category)
+  const [title, setTitle] = useState(source?.title ?? '')
+  const [text, setText] = useState(source?.text ?? '')
+  const [words, setWords] = useState(source?.keywords.join(', ') ?? '')
+  const [era, setEra] = useState(source?.era ?? '')
+  const [enabled, enable] = useState(source?.enabled ?? true)
+  const [pinned, pin] = useState(source?.pinned ?? false)
+  const [inGeneration, setInGen] = useState(source?.inGeneration ?? true)
   const [confirm, ask] = useState(false)
   return (
     <form
@@ -46,8 +51,10 @@ export function Editor({
               .split(',')
               .map((w) => w.trim())
               .filter(Boolean),
+            era,
             enabled,
             pinned,
+            inGeneration,
           })
       }}
     >
@@ -85,17 +92,32 @@ export function Editor({
           </label>
           <p class="hint">Separate names, aliases or places with commas. Titles also match automatically.</p>
         </div>
+        <label>
+          Era or chapter
+          <input
+            value={era}
+            onInput={(e) => setEra(e.currentTarget.value)}
+            maxLength={80}
+            placeholder="Optional · Before the opening, Three months later…"
+          />
+        </label>
         <Row
-          title="Enabled"
-          description="Available for scene matching and generation"
+          title="Enabled in chat prompt"
+          description="Available for scene matching and prompt injection"
           checked={enabled}
           change={enable}
         />
         <Row
           title="Pin to prompt"
-          description="Always include while enabled, even without a match"
+          description="Always include in chat while enabled, even without a match"
           checked={pinned}
           change={pin}
+        />
+        <Row
+          title="Include in lore generation"
+          description="Send this fact as established canon when generating new lore"
+          checked={inGeneration}
+          change={setInGen}
         />
         {entry &&
           (confirm ? (

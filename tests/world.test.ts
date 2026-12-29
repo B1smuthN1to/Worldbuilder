@@ -2,16 +2,19 @@ import { expect, test } from 'bun:test'
 import type { CharacterDTO, LlmMessageDTO } from 'lumiverse-spindle-types'
 import { inject, recall } from '../src/recall'
 import { suggest } from '../src/moments'
-import { generationMessages } from '../src/generation'
+import { generationMessages, rerollMessages } from '../src/generation'
+import { findBacklinks, findSegments } from '../src/links'
 import { draft, emptyWorld, parseEntries, readBrief, readStored, type Entry, type Brief } from '../src/world'
 
 const ivy: Entry = {
   category: 'characters',
   title: 'Ivy Reed',
-  text: 'She keeps the lighthouse.',
+  text: 'She keeps the lighthouse above the Copper Society.',
   keywords: ['Ivy', '灯台'],
   enabled: true,
   pinned: false,
+  inGeneration: true,
+  era: 'Before the opening',
   id: '1',
   origin: 'manual',
 }
@@ -32,16 +35,37 @@ const flood: Entry = {
   id: '3',
   text: 'A flood.',
 }
-const secret: Entry = { ...town, text: 'Never reveal.', id: '4', enabled: false, pinned: true }
-const world = { ...emptyWorld(), entries: [ivy, town, flood, secret] }
+const excludedFromGen: Entry = {
+  ...town,
+  title: 'Private Note',
+  keywords: ['private'],
+  text: 'Do not feed to generator.',
+  id: '4',
+  enabled: true,
+  pinned: false,
+  inGeneration: false,
+}
+const secret: Entry = {
+  ...town,
+  title: 'Hidden Canon',
+  text: 'Never reveal to chat.',
+  id: '5',
+  enabled: false,
+  pinned: true,
+  inGeneration: true,
+}
+const world = { ...emptyWorld(), entries: [ivy, town, flood, excludedFromGen, secret] }
 const brief: Brief = {
   ...world.author,
   connection: 'main',
   moment: 'skip',
   elapsed: 'a year',
+  era: '',
   categories: ['characters'],
   perCategory: 1,
   focus: 'The river',
+  tone: 'Quiet coastal mystery',
+  customPreset: '',
 }
 const turn = (content: string) => ({ role: 'user', id: '1', content })
 
@@ -65,6 +89,7 @@ test('opening, skip cues, dismissal and hidden turns are distinct', () => {
     expect(suggest([{ ...t, id: 'new' }], true, result.key)?.kind).toBe('skip')
   }
 })
+
 test('pinned entries are extra, disabled and unrelated entries stay out, matches use word boundaries', () => {
   expect(recall(world, ['privy', 'a hallway'])).toEqual([{ id: '3', reason: 'Pinned' }])
   expect(recall(world, ['At the GUILD-HALL!', 'Ivy’s at the inn.']).map((m) => m.id)).toEqual(['3', '1', '2'])
@@ -74,6 +99,7 @@ test('pinned entries are extra, disabled and unrelated entries stay out, matches
   expect(recall({ ...world, prefs }, ['Ivy', 'One', 'Two'])).toHaveLength(1)
   expect(recall({ ...world, prefs: { ...prefs, inject: false } }, ['Ivy'])).toEqual([])
 })
+
 test('inject before marked history; ignore preset, multimodal noise, and world-info triggers', () => {
   const messages: LlmMessageDTO[] = [
     { role: 'system', content: 'Speak of the Copper Society.' },
@@ -94,7 +120,7 @@ test('inject before marked history; ignore preset, multimodal noise, and world-i
   expect(result.breakdown?.[0]?.messageIndex).toBe(2)
   expect(result.messages[2].content).toContain('Ivy Reed')
   expect(result.messages[2].content).toContain('A flood.')
-  expect(result.messages[2].content).not.toContain('Copper')
+  expect(result.messages[2].content).not.toContain('The old guild.')
   expect(result.messages[2].content).not.toContain(secret.text)
   expect(result.messages[3]).toBe(messages[2])
   expect(result.messages[4]).toBe(messages[3])
@@ -102,26 +128,105 @@ test('inject before marked history; ignore preset, multimodal noise, and world-i
   const plain = [{ role: 'system' as const, content: 'Ivy' }]
   expect(inject({ ...world, entries: [ivy] }, plain)).toBe(plain)
 })
-test('generation includes enabled lore, bounded visible turns and selected character fields only', () => {
+
+test('generation respects inGeneration flag, includeLore, custom context limits, tone, preset, and seed weaving', () => {
   const card = {
     name: 'Mara',
-    description: 'A sailor',
-    personality: 'Blunt',
-    scenario: 'Home',
+    description: 'A'.repeat(2000),
+    personality: 'B'.repeat(1000),
+    scenario: 'C'.repeat(1000),
     system_prompt: 'Secret',
     creator_notes: 'Private',
   } as CharacterDTO
-  const turns = [turn('Ivy'), { ...turn('Hidden'), hidden: true }, { ...turn('Skip'), role: 'system' }]
-  const [system, user] = generationMessages(world, brief, turns, card)
-  expect(system.content).toContain('Bridge the stated interval')
-  expect(system.content).toContain('characters (1 total)')
-  expect(user.content).toContain('Mara')
-  expect(user.content).toContain('A flood.')
-  expect(user.content).not.toMatch(/Secret|Hidden|Skip|Never reveal|Private/)
-  const without = generationMessages(world, { ...brief, recent: false, character: false }, turns, card)
-  expect(JSON.parse(String(without[1].content)).recentTurns).toEqual([])
-  expect(without[1].content).not.toContain('Mara')
+  const turns = [
+    turn('First turn'),
+    turn('Second turn'),
+    turn('Third turn'),
+    { ...turn('Hidden'), hidden: true },
+  ]
+  const [system, user] = generationMessages(
+    world,
+    {
+      ...brief,
+      contextTurns: 2,
+      turnChars: 200,
+      cardChars: 500,
+      seedId: ivy.id,
+      customPreset: 'My custom worldbuilding instructions.',
+    },
+    turns,
+    card,
+  )
+  expect(system.content).toContain('My custom worldbuilding instructions.')
+  expect(system.content).toContain('Quiet coastal mystery')
+  expect(system.content).toContain('Anchor entry: Build directly around "Ivy Reed"')
+  const parsed = JSON.parse(String(user.content))
+  expect(parsed.anchorEntry.title).toBe('Ivy Reed')
+  expect(parsed.recentTurns).toHaveLength(2)
+  expect(parsed.recentTurns[0].text).toBe('Second turn')
+  expect(parsed.character.description.length).toBeLessThanOrEqual(250)
+  // excludedFromGen (inGeneration: false) must NOT appear, while hidden GM canon (inGeneration: true) DOES appear!
+  const loreTitles = parsed.establishedLore.map((e: any) => e.title)
+  expect(loreTitles).not.toContain('Private Note')
+  expect(loreTitles).toContain('Hidden Canon')
+  expect(user.content).not.toMatch(/Secret|Private Note/)
+  expect(parsed.recentTurns.some((t: any) => t.text === 'Hidden')).toBe(false)
+
+  // When includeLore is false, establishedLore is empty (but seed anchor still works!)
+  const [, noLoreUser] = generationMessages(
+    world,
+    { ...brief, includeLore: false, seedId: ivy.id },
+    turns,
+    card,
+  )
+  const parsedNoLore = JSON.parse(String(noLoreUser.content))
+  expect(parsedNoLore.establishedLore).toEqual([])
+  expect(parsedNoLore.anchorEntry.title).toBe('Ivy Reed')
+
+  // Capture canon mode and rerollMessages
+  const [capSystem] = generationMessages(world, { ...brief, moment: 'capture' }, turns, card)
+  expect(capSystem.content).toContain('Extract canon directly from the recent conversation')
+  const [rerollSystem, rerollUser] = rerollMessages(world, ivy, world.author, turns, card)
+  expect(rerollSystem.content).toContain('Write exactly 1 fresh replacement entry')
+  expect(rerollUser.content).toContain('replacedDraft')
 })
+
+test('cross-links and backlinks match whole words safely', () => {
+  const segs = findSegments(ivy, [ivy, town, flood])
+  expect(segs.some((s) => s.targetId === town.id && s.text === 'Copper Society')).toBe(true)
+  expect(findBacklinks(town, [ivy, town, flood]).map((e) => e.id)).toEqual([ivy.id])
+})
+
+test('legacy v1.0 stored worlds upgrade seamlessly with default v2.0 fields', () => {
+  const legacy = {
+    version: 1,
+    revision: 3,
+    dismissed: '',
+    prefs: { inject: true, suggest: true, lookback: 6, matches: 6 },
+    author: { connection: 'c1', model: '', freedom: 'balanced', recent: true, character: true },
+    entries: [
+      {
+        id: 'old-1',
+        category: 'history',
+        title: 'Old Event',
+        text: 'Happened before v2.',
+        keywords: ['old'],
+        enabled: true,
+        pinned: false,
+        origin: 'manual',
+      },
+    ],
+  }
+  const upgraded = readStored(legacy)
+  expect(upgraded.entries[0].inGeneration).toBe(true)
+  expect(upgraded.entries[0].era).toBe('')
+  expect(upgraded.author.maxTokens).toBe(0)
+  expect(upgraded.author.contextTurns).toBe(12)
+  expect(upgraded.author.reasoning).toBe('inherit')
+  expect(upgraded.tone).toBe('')
+  expect(upgraded.customPreset).toBe('')
+})
+
 test('discard bad batches entirely and control IDs, pins and enablement locally', () => {
   const encode = (entries: unknown[]) => JSON.stringify({ entries })
   const rows = parseEntries(
@@ -129,7 +234,7 @@ test('discard bad batches entirely and control IDs, pins and enablement locally'
     brief,
     [],
   )
-  expect(rows[0]).toEqual(draft(ivy))
+  expect(rows[0]).toEqual(draft({ ...ivy, era: '' }))
   expect(rows[0]).not.toHaveProperty('id')
   for (const bad of [
     '{}',
@@ -144,14 +249,15 @@ test('discard bad batches entirely and control IDs, pins and enablement locally'
   }
   expect(() => parseEntries(encode([ivy]), brief, [ivy])).toThrow(/Repeated/)
   expect(() => readBrief({ ...brief, perCategory: 100 })).toThrow()
+  expect(() => readBrief({ ...brief, maxTokens: 100 })).toThrow()
   expect(() => readStored({ ...world, version: 2 })).toThrow()
 })
 
 test('strips inline thinking tags and extracts fenced or embedded JSON without relaxing validation', () => {
   const encode = (entries: unknown[]) => JSON.stringify({ entries })
   const withThink = `<think>Weaving Ivy into the harbor lore...</think>\nHere is the JSON:\n\`\`\`json\n${encode([ivy])}\n\`\`\``
-  expect(parseEntries(withThink, brief, [])[0]).toEqual(draft(ivy))
+  expect(parseEntries(withThink, brief, [])[0]).toEqual(draft({ ...ivy, era: '' }))
   const withPreamble = `Sure, here are the entries: ${encode([ivy])} Hope this helps!`
-  expect(parseEntries(withPreamble, brief, [])[0]).toEqual(draft(ivy))
+  expect(parseEntries(withPreamble, brief, [])[0]).toEqual(draft({ ...ivy, era: '' }))
   expect(() => parseEntries('<think>cut off before closing', brief, [])).toThrow(/Nothing was added/)
 })

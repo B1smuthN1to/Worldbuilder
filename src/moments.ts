@@ -1,4 +1,9 @@
-export const moments = { opening: 'Opening', scene: 'Ongoing scene', skip: 'Time skip' } as const
+export const moments = {
+  opening: 'Opening',
+  scene: 'Ongoing scene',
+  skip: 'Time skip',
+  capture: 'Capture canon',
+} as const
 export type Moment = keyof typeof moments
 export type Turn = { id: string; role: string; content: string; hidden?: boolean }
 export type Suggestion = { kind: 'opening' | 'skip'; key: string; elapsed: string }

@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import { Row, Stepper } from './common'
 import { Icon, type IconName } from './icons'
 import { formatLore } from '../recall'
-import { draft, type Action, type Draft, type Snapshot } from '../world'
+import { draft, type Action, type BookResult, type Draft, type Snapshot } from '../world'
 
 export type ThemeMode = 'auto' | 'light' | 'dark'
 const themes: Array<{ id: ThemeMode; label: string; icon: IconName }> = [
@@ -23,12 +23,14 @@ function download(entries: Draft[]) {
 export function Settings({
   data,
   run,
+  exportBook,
   busy,
   theme,
   setTheme,
 }: {
   data: Snapshot
   run: (action: Action) => void
+  exportBook: (name: string, includeDisabled: boolean) => Promise<BookResult | undefined>
   busy: boolean
   theme: ThemeMode
   setTheme: (next: ThemeMode) => void
@@ -36,6 +38,9 @@ export function Settings({
   const { prefs, entries } = data.world
   const [fileError, setError] = useState('')
   const [pending, setPending] = useState<Draft[]>()
+  const [bookName, setBookName] = useState(`Worldbuilder · ${data.name}`)
+  const [includeDisabled, setIncludeDisabled] = useState(false)
+  const [bookResult, setBookResult] = useState<BookResult>()
   const update = (change: Partial<typeof prefs>) =>
     run({ type: 'preferences', prefs: { ...prefs, ...change } })
   async function load(file?: File) {
@@ -50,6 +55,8 @@ export function Settings({
       setError('Select a valid Worldbuilder JSON export with at least one entry.')
     }
   }
+  const exportableCount = includeDisabled ? entries.length : entries.filter((e) => e.enabled).length
+
   return (
     <fieldset class="stack" disabled={busy}>
       <section class="box stack">
@@ -125,9 +132,50 @@ export function Settings({
         />
       </section>
       <section class="box stack">
-        <h3>Move or back up lore</h3>
+        <h3>Export to Lumiverse World Book</h3>
         <p class="hint">
-          JSON includes entries, keywords and their switches, not chat turns or connection details.
+          Create a reusable native World Book from this chat’s lore so you can attach it to characters or
+          other chats.
+        </p>
+        <label>
+          World Book name
+          <input
+            value={bookName}
+            maxLength={120}
+            onInput={(e) => setBookName(e.currentTarget.value)}
+            placeholder="Worldbuilder · My World"
+          />
+        </label>
+        <Row
+          title="Include disabled entries"
+          description="Export disabled records as disabled World Book entries"
+          checked={includeDisabled}
+          change={setIncludeDisabled}
+        />
+        <button
+          type="button"
+          class="secondary full"
+          disabled={!exportableCount}
+          onClick={async () => {
+            setBookResult(undefined)
+            const res = await exportBook(bookName, includeDisabled)
+            if (res) setBookResult(res)
+          }}
+        >
+          <Icon name="book" /> Save {exportableCount} {exportableCount === 1 ? 'entry' : 'entries'} as World
+          Book
+        </button>
+        {bookResult && (
+          <p class="notice" role="status">
+            Saved “{bookResult.name}” with {bookResult.count} {bookResult.count === 1 ? 'entry' : 'entries'}{' '}
+            in Lumiverse World Books.
+          </p>
+        )}
+      </section>
+      <section class="box stack">
+        <h3>Move or back up lore (JSON)</h3>
+        <p class="hint">
+          JSON includes entries, keywords, eras and their switches, not chat turns or connection details.
         </p>
         <div class="row actions">
           <button class="secondary" disabled={!entries.length} onClick={() => download(entries)}>

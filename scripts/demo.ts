@@ -8,11 +8,31 @@ declare function setup(ctx: SpindleFrontendContext): () => void
 let serial = 0
 const uuid = () => `demo-${++serial}`
 const worlds = new Map<string, World>()
-function sample(category: Category, title: string, text: string, keywords: string[], pinned = false): Entry {
-  return { category, title, text, keywords, pinned, id: uuid(), origin: 'manual', enabled: true }
+function sample(
+  category: Category,
+  title: string,
+  text: string,
+  keywords: string[],
+  pinned = false,
+  era = 'Before the opening',
+  inGeneration = true,
+): Entry {
+  return {
+    category,
+    title,
+    text,
+    keywords,
+    pinned,
+    era,
+    inGeneration,
+    id: uuid(),
+    origin: 'manual',
+    enabled: true,
+  }
 }
 worlds.set('worlds/valley.json', {
   ...emptyWorld(),
+  tone: 'Warm folk fantasy with practical river trade and quiet mysteries',
   entries: [
     sample(
       'history',
@@ -20,36 +40,47 @@ worlds.set('worlds/valley.json', {
       'When the glass dam split, the Vale woke to a second river. Even now, maps printed before the flood sell for twice the price of new ones.',
       ['dam', 'flood', 'Vale'],
       true,
+      'Before the opening',
     ),
     sample(
       'characters',
       'Mara Venn, the Ferrymaker',
-      'Mara builds boats from the doors of drowned houses. Before each launch, she asks the old owners which bank the boat should call home.',
+      'Mara builds boats from the doors of drowned houses after the Winter of Two Rivers. Before each launch, she asks the old owners which bank the boat should call home.',
       ['Mara', 'ferry'],
+      false,
+      'Before the opening',
     ),
     sample(
       'groups',
       'The Copper Wardens',
-      'The Wardens keep the lanterns along the eastern bank. They light one extra lamp for every traveler who fails to return.',
+      'The Wardens keep the lanterns along the eastern bank near Mara’s ferry landing. They light one extra lamp for every traveler who fails to return.',
       ['Wardens', 'lanterns'],
+      false,
+      'Three months later',
     ),
     sample(
       'history',
       'A Treaty in Salt',
       'Each year the hill villages renew the crossing rights by pouring salt into the spring where the first bridge stood.',
       ['treaty', 'bridge'],
+      false,
+      'Before the opening',
     ),
     sample(
       'characters',
       'Sol of the North Gate',
       'The gatekeeper is the only person still paid in old river coins. He knows what lies beneath the tollhouse.',
       ['Sol', 'tollhouse'],
+      false,
+      'Three months later',
     ),
     sample(
       'groups',
       'The Reed Choir',
       'Children of the western marshes learn river depths by song. A change in the melody can save a flatboat from grounding.',
       ['choir', 'marshes'],
+      false,
+      'Three months later',
     ),
   ],
 })
@@ -91,6 +122,7 @@ const on = (event: string, fn: () => void) => {
 }
 const emit = (event: string) => listeners.get(event)?.forEach((fn) => fn())
 const front = new Set<(r: Reply) => void>()
+const books: Array<{ id: string; name: string; entries: any[] }> = []
 const demo = {
   switchChat(id: string | null) {
     chat = id
@@ -99,7 +131,8 @@ const demo = {
   signal: emit,
   worlds,
   turns,
-  delay: 350,
+  books,
+  delay: 300,
   transport: 0,
   calls: [] as any[],
   broken: false,
@@ -135,24 +168,51 @@ startBackend({
     }),
   },
   connections: {
+    list: async () => profiles,
     get: async (id: string) => profiles.find((p) => p.id === id),
     getModels: async () => [{ id: 'alternate', label: 'Alternate writer' }],
+  },
+  world_books: {
+    create: async (input: any) => {
+      const book = { id: uuid(), name: input.name, description: input.description || '', entries: [] }
+      books.push(book)
+      return book
+    },
+    entries: {
+      create: async (bookId: string, input: any) => {
+        const entry = { id: uuid(), ...input }
+        books.find((b) => b.id === bookId)?.entries.push(entry)
+        return entry
+      },
+    },
   },
   generate: {
     raw: async (input: any) => {
       demo.calls.push(input)
       await new Promise((r) => setTimeout(r, demo.delay))
       if (demo.broken) return { content: 'not json' }
-      const match = input.messages[0].content.match(/Write exactly (\d+).*categories only: (.+?) \(/)
-      const entries = (match[2].split(', ') as Category[]).flatMap((category) =>
-        Array.from({ length: Number(match[1]) }, (_, i) => ({
-          category,
-          title:
-            example[category][0] + (demo.calls.length > 1 || i ? ` · ${demo.calls.length}.${i + 1}` : ''),
-          text: example[category][1],
-          keywords: ['Mara', 'Wardens'],
-        })),
+      const reroll = input.messages[0].content.match(
+        /Write exactly 1 fresh replacement entry for the category "([^"]+)"/,
       )
+      const match = input.messages[0].content.match(/Write exactly (\d+).*categories only: (.+?) \(/)
+      const entries = reroll
+        ? [
+            {
+              category: reroll[1] as Category,
+              title: `Fresh ${example[reroll[1] as Category][0]} · ${demo.calls.length}`,
+              text: `Rerolled lore: ${example[reroll[1] as Category][1]}`,
+              keywords: ['Mara', 'Wardens'],
+            },
+          ]
+        : (match[2].split(', ') as Category[]).flatMap((category) =>
+            Array.from({ length: Number(match[1]) }, (_, i) => ({
+              category,
+              title:
+                example[category][0] + (demo.calls.length > 1 || i ? ` · ${demo.calls.length}.${i + 1}` : ''),
+              text: example[category][1],
+              keywords: ['Mara', 'Wardens'],
+            })),
+          )
       return { content: JSON.stringify({ entries }) }
     },
   },

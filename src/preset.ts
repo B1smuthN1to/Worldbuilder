@@ -19,6 +19,8 @@ export const direction: Record<Moment, string> = {
   scene:
     'Deepen a thread already present in the current scene. Supply an overlooked cause, a useful connection, or a local perspective. Keep the clock still. Do not predict the next action.',
   skip: 'Bridge the stated interval. Contrast before and after: what changed offstage, what endured, and who adapted at what cost? Scale change to the elapsed time. Show the traces left at the return, not a scene-by-scene recap. If the interval is ambiguous, keep dates relative.',
+  capture:
+    'Extract canon directly from the recent conversation. Distill already-mentioned people, places, organizations, customs, or events into compact reference entries for future recall. Stay strictly faithful to what appeared or was clearly implied in the turns; do not invent unrelated new cast, twists, or future plot.',
 }
 
 export const freedom = {
@@ -27,4 +29,37 @@ export const freedom = {
   balanced:
     'Expand existing threads first. Introduce a new person or group when a gap in the world gives them a credible role.',
   bold: 'Introduce surprising new people, groups or pressures beyond the known story, even if not foreshadowed. Give each a convincing link back to established facts.',
+}
+
+export const sparks: Record<Moment, string[]> = {
+  opening: [
+    'A local custom outsiders always misunderstand',
+    'A promise made before the story began that is coming due',
+    'A scarce resource two neighbors quietly compete over',
+    'A landmark rebuilt after an old disaster',
+    'Someone who remembers what the town wants to forget',
+    'A trade route or crossing that shaped who lives here',
+  ],
+  scene: [
+    'An unspoken rivalry beneath polite conversation',
+    'A small object or toll with a stubborn history',
+    'Who quietly profits from the current trouble',
+    'A past favor that limits what someone can say today',
+    'A rumor circulating in the market or tavern',
+    'An old boundary or law people work around',
+  ],
+  skip: [
+    'Who stepped up while the protagonists were away',
+    'A temporary measure that quietly became permanent',
+    'An alliance that cracked under pressure',
+    'A visible scar or monument left by the elapsed time',
+    'A new face filling a familiar role',
+    'Something everyone expected to change, yet endured',
+  ],
+  capture: [
+    'Capture the named people and relationships from the last few turns',
+    'Record the factions, places, and rules mentioned in this scene',
+    'Distill the backstory revelations shared in dialogue',
+    'Summarize the key objects, debts, or bargains introduced recently',
+  ],
 }

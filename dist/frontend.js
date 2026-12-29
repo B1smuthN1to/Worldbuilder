@@ -493,6 +493,7 @@ var paths = {
   skip: "M5 3h14M5 21h14M7 3v4q0 3 5 5 5-2 5-5V3M7 21v-4q0-3 5-5 5 2 5 5v4M9 18h6",
   opening: "M2 17h20M6 17a6 6 0 0 1 12 0M12 3v4M3 9l2 2m16-2-2 2M5 21h14",
   scene: "M4 20 16 8M7 17l1-7 7-7h6v6l-7 7zM14 12h5",
+  capture: "M5 4h14a1 1 0 0 1 1 1v16l-8-4-8 4V5a1 1 0 0 1 1-1Zm4 5h6M9 12h4",
   check: "m4 12 5 5L20 6",
   refresh: "M20 11a8 8 0 1 0-2 7M20 4v7h-7",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
@@ -502,7 +503,14 @@ var paths = {
   compass: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-4-5-3 7-7 3 3-7zM12 0v4m0 16v4M0 12h4m16 0h4",
   sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41",
   moon: "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z",
-  auto: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0v18a9 9 0 0 0 0-18Z"
+  auto: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0v18a9 9 0 0 0 0-18Z",
+  context: "m12 3 9 4.5-9 4.5-9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5",
+  timeline: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4v5l3.5 2",
+  copy: "M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1ZM5 16H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v1",
+  dice: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm3.5 5.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01",
+  book: "M4 5a2 2 0 0 1 2-2h13v18H6a2 2 0 0 1-2-2V5Zm0 13a2 2 0 0 1 2-2h13M9 7h6",
+  bulk: "M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11",
+  link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.5 1.5M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 1 0 5.66 5.66l1.5-1.5"
 };
 function Icon({
   name,
@@ -526,7 +534,12 @@ function Icon({
 }
 
 // src/moments.ts
-var moments = { opening: "Opening", scene: "Ongoing scene", skip: "Time skip" };
+var moments = {
+  opening: "Opening",
+  scene: "Ongoing scene",
+  skip: "Time skip",
+  capture: "Capture canon"
+};
 var duration = String.raw`(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|many|a few|a couple of)\s+)?(?:hours?|days?|weeks?|months?|seasons?|summers?|winters?|years?|decades?|centuries)`;
 var jumps = [
   new RegExp(String.raw`\b${duration}\s+(?:later|pass(?:ed|es)?|(?:had|have|has)\s+(?:passed|gone by)|went by)\b`, "i"),
@@ -550,17 +563,51 @@ Connect entries through specific names, places and consequences. Every item must
 var direction = {
   opening: "Establish a past that makes the opening possible. Give the first scene a lived-in place, a relationship with history, or a local custom with stakes. Do not advance the scene.",
   scene: "Deepen a thread already present in the current scene. Supply an overlooked cause, a useful connection, or a local perspective. Keep the clock still. Do not predict the next action.",
-  skip: "Bridge the stated interval. Contrast before and after: what changed offstage, what endured, and who adapted at what cost? Scale change to the elapsed time. Show the traces left at the return, not a scene-by-scene recap. If the interval is ambiguous, keep dates relative."
+  skip: "Bridge the stated interval. Contrast before and after: what changed offstage, what endured, and who adapted at what cost? Scale change to the elapsed time. Show the traces left at the return, not a scene-by-scene recap. If the interval is ambiguous, keep dates relative.",
+  capture: "Extract canon directly from the recent conversation. Distill already-mentioned people, places, organizations, customs, or events into compact reference entries for future recall. Stay strictly faithful to what appeared or was clearly implied in the turns; do not invent unrelated new cast, twists, or future plot."
 };
 var freedom = {
   close: "Stay with established people, places and conflicts. Develop missing history rather than introducing a new cast or unrelated plot.",
   balanced: "Expand existing threads first. Introduce a new person or group when a gap in the world gives them a credible role.",
   bold: "Introduce surprising new people, groups or pressures beyond the known story, even if not foreshadowed. Give each a convincing link back to established facts."
 };
+var sparks = {
+  opening: [
+    "A local custom outsiders always misunderstand",
+    "A promise made before the story began that is coming due",
+    "A scarce resource two neighbors quietly compete over",
+    "A landmark rebuilt after an old disaster",
+    "Someone who remembers what the town wants to forget",
+    "A trade route or crossing that shaped who lives here"
+  ],
+  scene: [
+    "An unspoken rivalry beneath polite conversation",
+    "A small object or toll with a stubborn history",
+    "Who quietly profits from the current trouble",
+    "A past favor that limits what someone can say today",
+    "A rumor circulating in the market or tavern",
+    "An old boundary or law people work around"
+  ],
+  skip: [
+    "Who stepped up while the protagonists were away",
+    "A temporary measure that quietly became permanent",
+    "An alliance that cracked under pressure",
+    "A visible scar or monument left by the elapsed time",
+    "A new face filling a familiar role",
+    "Something everyone expected to change, yet endured"
+  ],
+  capture: [
+    "Capture the named people and relationships from the last few turns",
+    "Record the factions, places, and rules mentioned in this scene",
+    "Distill the backstory revelations shared in dialogue",
+    "Summarize the key objects, debts, or bargains introduced recently"
+  ]
+};
 
 // src/world.ts
 var categories = ["history", "characters", "groups"];
 var names = { history: "History", characters: "Characters", groups: "Groups" };
+var reasoningModes = ["inherit", "off", "low", "medium", "high"];
 function check(ok, message) {
   if (!ok)
     throw new Error(message);
@@ -582,8 +629,10 @@ function draft(input) {
     title: field(input.title, 120, "Title"),
     text: field(input.text, 2400, "Lore"),
     keywords: [...new Set(words.map((word) => field(word, 80, "Keyword")))],
-    enabled: flag(input.enabled),
-    pinned: flag(input.pinned)
+    enabled: flag(input.enabled ?? true),
+    pinned: flag(input.pinned ?? false),
+    inGeneration: flag(input.inGeneration ?? true),
+    era: field(input.era ?? "", 80, "Era label", true)
   };
 }
 
@@ -712,6 +761,79 @@ function Stepper({
   }, undefined, true, undefined, this);
 }
 
+// src/links.ts
+var isWordChar = (ch) => !!ch && /[\p{L}\p{M}\p{N}]/u.test(ch);
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function entryTerms(entry) {
+  const terms = [entry.title, ...entry.keywords].map((t) => t.trim()).filter((t) => t.length >= 3);
+  return [...new Set(terms)];
+}
+function mentionsTerm(text, term) {
+  const pattern = new RegExp(escapeRegExp(term), "giu");
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const before = text[match.index - 1];
+    const after = text[match.index + match[0].length];
+    if (!isWordChar(before) && !isWordChar(after))
+      return true;
+  }
+  return false;
+}
+function findSegments(entry, all) {
+  const others = all.filter((other) => other.id !== entry.id);
+  if (!others.length)
+    return [{ text: entry.text }];
+  const candidates = [];
+  for (const other of others) {
+    for (const term of entryTerms(other)) {
+      candidates.push({ term, id: other.id, title: other.title });
+    }
+  }
+  candidates.sort((a, b) => b.term.length - a.term.length);
+  const hits = [];
+  const occupied = (start, end) => hits.some((h) => start < h.end && end > h.start);
+  for (const cand of candidates) {
+    const pattern = new RegExp(escapeRegExp(cand.term), "giu");
+    let match;
+    while ((match = pattern.exec(entry.text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (isWordChar(entry.text[start - 1]) || isWordChar(entry.text[end]))
+        continue;
+      if (occupied(start, end))
+        continue;
+      hits.push({ start, end, targetId: cand.id, targetTitle: cand.title });
+      break;
+    }
+  }
+  if (!hits.length)
+    return [{ text: entry.text }];
+  hits.sort((a, b) => a.start - b.start);
+  const segments = [];
+  let cursor = 0;
+  for (const hit of hits) {
+    if (hit.start > cursor)
+      segments.push({ text: entry.text.slice(cursor, hit.start) });
+    segments.push({
+      text: entry.text.slice(hit.start, hit.end),
+      targetId: hit.targetId,
+      targetTitle: hit.targetTitle
+    });
+    cursor = hit.end;
+  }
+  if (cursor < entry.text.length)
+    segments.push({ text: entry.text.slice(cursor) });
+  return segments;
+}
+function findBacklinks(entry, all) {
+  const terms = entryTerms(entry);
+  if (!terms.length)
+    return [];
+  return all.filter((other) => other.id !== entry.id && terms.some((term) => mentionsTerm(other.text, term)));
+}
+
 // src/ui/library.tsx
 var tips = {
   all: "Start with a memory, a person or a community. Add your own detail or let the writing model suggest connected lore.",
@@ -719,10 +841,34 @@ var tips = {
   characters: "Introduce a person, a relationship or a secret someone is trying to keep.",
   groups: "Describe a community, faction, guild or family and what holds it together."
 };
-function Card({ e, busy, run, open }) {
-  const [expanded, expand] = d2(false);
+var statusFilters = [
+  { id: "all", label: "All" },
+  { id: "scene", label: "In scene" },
+  { id: "pinned", label: "Pinned" },
+  { id: "inGen", label: "In gen" },
+  { id: "excluded", label: "Excluded from gen" },
+  { id: "disabled", label: "Disabled" }
+];
+function Card({
+  e,
+  all,
+  busy,
+  run,
+  open,
+  weave,
+  duplicate,
+  forceExpand,
+  jump
+}) {
+  const [expanded, expand] = d2(forceExpand);
+  h2(() => {
+    if (forceExpand)
+      expand(true);
+  }, [forceExpand]);
+  const segments = expanded ? findSegments(e, all) : null;
+  const backlinks = expanded ? findBacklinks(e, all) : [];
   return /* @__PURE__ */ u3("article", {
-    class: `${e.category} ${e.enabled ? "" : "muted"}`,
+    class: `${e.category} ${e.enabled ? "" : "muted"} ${forceExpand ? "focused" : ""}`,
     children: [
       /* @__PURE__ */ u3("div", {
         class: "row card-top",
@@ -744,6 +890,13 @@ function Card({ e, busy, run, open }) {
             disabled: busy
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3(IconButton, {
+            name: "context",
+            active: e.inGeneration,
+            title: e.inGeneration ? `Exclude ${e.title} from lore generation` : `Include ${e.title} in lore generation`,
+            disabled: busy,
+            click: () => run({ type: "save", id: e.id, entry: { ...e, inGeneration: !e.inGeneration } })
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3(IconButton, {
             name: "pin",
             active: e.pinned,
             title: `${e.pinned ? "Unpin" : "Pin"} ${e.title}`,
@@ -758,35 +911,143 @@ function Card({ e, busy, run, open }) {
           }, undefined, false, undefined, this)
         ]
       }, undefined, true, undefined, this),
-      /* @__PURE__ */ u3("button", {
-        class: "read",
-        type: "button",
-        "aria-expanded": expanded,
-        onClick: () => expand(!expanded),
+      /* @__PURE__ */ u3("div", {
+        class: "read-wrap",
         children: [
-          /* @__PURE__ */ u3("span", {
-            class: "title",
-            children: e.title
-          }, undefined, false, undefined, this),
-          /* @__PURE__ */ u3("span", {
-            class: `body ${expanded ? "" : "clipped"}`,
-            children: e.text
-          }, undefined, false, undefined, this),
-          expanded && /* @__PURE__ */ u3(S, {
+          /* @__PURE__ */ u3("button", {
+            class: "read",
+            type: "button",
+            "aria-expanded": expanded,
+            onClick: () => expand(!expanded),
             children: [
               /* @__PURE__ */ u3("span", {
-                class: "tags",
-                children: e.keywords.map((word) => /* @__PURE__ */ u3("span", {
-                  children: word
-                }, undefined, false, undefined, this))
+                class: "title",
+                children: e.title
               }, undefined, false, undefined, this),
-              /* @__PURE__ */ u3("span", {
+              !expanded && /* @__PURE__ */ u3("span", {
+                class: "body clipped",
+                children: e.text
+              }, undefined, false, undefined, this),
+              !expanded && (!e.inGeneration || e.era) && /* @__PURE__ */ u3("span", {
+                class: "meta-line",
+                children: [
+                  e.era && /* @__PURE__ */ u3("span", {
+                    class: "era-chip",
+                    children: e.era
+                  }, undefined, false, undefined, this),
+                  !e.inGeneration && /* @__PURE__ */ u3("span", {
+                    class: "excluded-chip",
+                    children: "Excluded from gen"
+                  }, undefined, false, undefined, this)
+                ]
+              }, undefined, true, undefined, this)
+            ]
+          }, undefined, true, undefined, this),
+          expanded && /* @__PURE__ */ u3("div", {
+            class: "expanded-body",
+            children: [
+              /* @__PURE__ */ u3("p", {
+                class: "body",
+                children: segments?.map((seg) => seg.targetId ? /* @__PURE__ */ u3("button", {
+                  type: "button",
+                  class: "xref",
+                  title: `Jump to ${seg.targetTitle}`,
+                  onClick: () => jump(seg.targetId),
+                  children: seg.text
+                }, undefined, false, undefined, this) : seg.text)
+              }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3("div", {
+                class: "tags",
+                children: [
+                  e.era && /* @__PURE__ */ u3("span", {
+                    class: "era-chip",
+                    children: e.era
+                  }, undefined, false, undefined, this),
+                  e.keywords.map((word) => /* @__PURE__ */ u3("span", {
+                    children: word
+                  }, undefined, false, undefined, this)),
+                  !e.inGeneration && /* @__PURE__ */ u3("span", {
+                    class: "excluded-chip",
+                    children: "Excluded from gen"
+                  }, undefined, false, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
+              backlinks.length > 0 && /* @__PURE__ */ u3("div", {
+                class: "backlinks",
+                children: [
+                  /* @__PURE__ */ u3("span", {
+                    class: "hint",
+                    children: "Mentioned by"
+                  }, undefined, false, undefined, this),
+                  backlinks.map((b) => /* @__PURE__ */ u3("button", {
+                    type: "button",
+                    class: "link-chip",
+                    onClick: () => jump(b.id),
+                    children: [
+                      /* @__PURE__ */ u3(Icon, {
+                        name: "link",
+                        size: 12
+                      }, undefined, false, undefined, this),
+                      " ",
+                      b.title
+                    ]
+                  }, undefined, true, undefined, this))
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("p", {
                 class: "hint",
                 children: [
                   e.origin === "manual" ? "Written by you" : e.origin === "generated" ? "Generated lore" : "Imported lore",
                   " ",
                   "· ",
-                  !e.enabled ? "Disabled" : e.pinned ? "Always in prompt" : "Matches by title or keyword"
+                  !e.enabled ? "Disabled" : e.pinned ? "Always in prompt" : "Matches by title or keyword",
+                  " ·",
+                  " ",
+                  e.inGeneration ? "Used in generation" : "Excluded from generation"
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("div", {
+                class: "card-actions",
+                children: [
+                  /* @__PURE__ */ u3("button", {
+                    type: "button",
+                    class: "chip-btn",
+                    disabled: busy,
+                    onClick: () => weave(e),
+                    children: [
+                      /* @__PURE__ */ u3(Icon, {
+                        name: "magic",
+                        size: 14
+                      }, undefined, false, undefined, this),
+                      " Weave from this"
+                    ]
+                  }, undefined, true, undefined, this),
+                  /* @__PURE__ */ u3("button", {
+                    type: "button",
+                    class: "chip-btn",
+                    disabled: busy,
+                    onClick: () => run({ type: "reroll", id: e.id }),
+                    children: [
+                      /* @__PURE__ */ u3(Icon, {
+                        name: "refresh",
+                        size: 14
+                      }, undefined, false, undefined, this),
+                      " Reroll"
+                    ]
+                  }, undefined, true, undefined, this),
+                  /* @__PURE__ */ u3("button", {
+                    type: "button",
+                    class: "chip-btn",
+                    disabled: busy,
+                    onClick: () => duplicate(e),
+                    children: [
+                      /* @__PURE__ */ u3(Icon, {
+                        name: "copy",
+                        size: 14
+                      }, undefined, false, undefined, this),
+                      " Duplicate"
+                    ]
+                  }, undefined, true, undefined, this)
                 ]
               }, undefined, true, undefined, this)
             ]
@@ -796,11 +1057,74 @@ function Card({ e, busy, run, open }) {
     ]
   }, undefined, true, undefined, this);
 }
-function Library({ data, busy, run, open, filter, pick, query, search }) {
+function Library({
+  data,
+  busy,
+  run,
+  open,
+  weave,
+  duplicate,
+  filter,
+  pick,
+  query,
+  search,
+  focusId,
+  focusEntry
+}) {
   const [searching, show] = d2(!!query);
+  const [status, setStatus] = d2("all");
+  const [timeline, setTimeline] = d2(false);
+  const [bulkOpen, setBulkOpen] = d2(false);
   const { entries, prefs } = data.world;
   const s = data.suggestion;
-  const matching = entries.filter((e) => (filter === "all" || e.category === filter) && [e.title, e.text, ...e.keywords].join(" ").toLowerCase().includes(query.toLowerCase().trim()));
+  const sceneIds = new Set(data.preview.map((m) => m.id));
+  const categoryCounts = {
+    all: entries.length,
+    history: entries.filter((e) => e.category === "history").length,
+    characters: entries.filter((e) => e.category === "characters").length,
+    groups: entries.filter((e) => e.category === "groups").length
+  };
+  const matching = entries.filter((e) => {
+    if (filter !== "all" && e.category !== filter)
+      return false;
+    if (status === "pinned" && !e.pinned)
+      return false;
+    if (status === "scene" && !sceneIds.has(e.id))
+      return false;
+    if (status === "inGen" && !e.inGeneration)
+      return false;
+    if (status === "excluded" && e.inGeneration)
+      return false;
+    if (status === "disabled" && e.enabled)
+      return false;
+    const q = query.toLowerCase().trim();
+    if (!q)
+      return true;
+    return [e.title, e.text, e.era, ...e.keywords].join(" ").toLowerCase().includes(q);
+  });
+  function jump(id) {
+    pick("all");
+    setStatus("all");
+    search("");
+    focusEntry(id);
+  }
+  const groups = [];
+  if (timeline) {
+    const map = new Map;
+    for (const e of matching) {
+      const key = e.era.trim() || "Untimed";
+      if (!map.has(key))
+        map.set(key, []);
+      map.get(key).push(e);
+    }
+    for (const [era, items] of map) {
+      if (era !== "Untimed")
+        groups.push({ era, items });
+    }
+    if (map.has("Untimed"))
+      groups.push({ era: "Untimed", items: map.get("Untimed") });
+  }
+  const visibleIds = matching.map((e) => e.id);
   return /* @__PURE__ */ u3(S, {
     children: [
       /* @__PURE__ */ u3("div", {
@@ -876,21 +1200,39 @@ function Library({ data, busy, run, open, filter, pick, query, search }) {
               }, undefined, false, undefined, this)
             ]
           }, undefined, true, undefined, this),
-          /* @__PURE__ */ u3(IconButton, {
-            name: "search",
-            title: searching ? "Close search" : "Search entries",
-            active: searching,
-            click: () => {
-              search("");
-              show(!searching);
-            }
-          }, undefined, false, undefined, this)
+          /* @__PURE__ */ u3("div", {
+            class: "row head-tools",
+            children: [
+              /* @__PURE__ */ u3(IconButton, {
+                name: "timeline",
+                title: timeline ? "Switch to list view" : "Group by era timeline",
+                active: timeline,
+                click: () => setTimeline(!timeline)
+              }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3(IconButton, {
+                name: "bulk",
+                title: bulkOpen ? "Close bulk actions" : "Bulk actions",
+                active: bulkOpen,
+                disabled: !entries.length,
+                click: () => setBulkOpen(!bulkOpen)
+              }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3(IconButton, {
+                name: "search",
+                title: searching ? "Close search" : "Search entries",
+                active: searching,
+                click: () => {
+                  search("");
+                  show(!searching);
+                }
+              }, undefined, false, undefined, this)
+            ]
+          }, undefined, true, undefined, this)
         ]
       }, undefined, true, undefined, this),
       searching && /* @__PURE__ */ u3("input", {
         "aria-label": "Search lore",
         type: "search",
-        placeholder: "Search titles, lore or keywords…",
+        placeholder: "Search titles, lore, eras or keywords…",
         value: query,
         ref: (el) => {
           if (el && !el.value)
@@ -904,9 +1246,69 @@ function Library({ data, busy, run, open, filter, pick, query, search }) {
           class: c,
           "aria-pressed": filter === c,
           onClick: () => pick(c),
-          children: c === "all" ? "All" : names[c]
+          children: [
+            /* @__PURE__ */ u3("span", {
+              children: c === "all" ? "All" : names[c]
+            }, undefined, false, undefined, this),
+            categoryCounts[c] > 0 && /* @__PURE__ */ u3("span", {
+              class: "tab-count",
+              children: categoryCounts[c]
+            }, undefined, false, undefined, this)
+          ]
+        }, undefined, true, undefined, this))
+      }, undefined, false, undefined, this),
+      entries.length > 0 && /* @__PURE__ */ u3("div", {
+        class: "status-pills",
+        role: "group",
+        "aria-label": "Filter by status",
+        children: statusFilters.map((sf) => /* @__PURE__ */ u3("button", {
+          type: "button",
+          class: "pill",
+          "aria-pressed": status === sf.id,
+          onClick: () => setStatus(sf.id),
+          children: sf.label
         }, undefined, false, undefined, this))
       }, undefined, false, undefined, this),
+      bulkOpen && matching.length > 0 && /* @__PURE__ */ u3("aside", {
+        class: "bulk-bar",
+        children: [
+          /* @__PURE__ */ u3("span", {
+            class: "hint",
+            children: [
+              matching.length,
+              " visible:"
+            ]
+          }, undefined, true, undefined, this),
+          /* @__PURE__ */ u3("button", {
+            type: "button",
+            class: "chip-btn",
+            disabled: busy,
+            onClick: () => run({ type: "bulk", ids: visibleIds, patch: { enabled: true } }),
+            children: "Enable all"
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3("button", {
+            type: "button",
+            class: "chip-btn",
+            disabled: busy,
+            onClick: () => run({ type: "bulk", ids: visibleIds, patch: { enabled: false } }),
+            children: "Disable all"
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3("button", {
+            type: "button",
+            class: "chip-btn",
+            disabled: busy,
+            onClick: () => run({ type: "bulk", ids: visibleIds, patch: { inGeneration: true } }),
+            children: "Include in gen"
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3("button", {
+            type: "button",
+            class: "chip-btn",
+            disabled: busy,
+            onClick: () => run({ type: "bulk", ids: visibleIds, patch: { inGeneration: false } }),
+            children: "Exclude from gen"
+          }, undefined, false, undefined, this)
+        ]
+      }, undefined, true, undefined, this),
       /* @__PURE__ */ u3("button", {
         class: "prompt row",
         onClick: () => open("settings"),
@@ -926,13 +1328,55 @@ function Library({ data, busy, run, open, filter, pick, query, search }) {
           "Preview"
         ]
       }, undefined, true, undefined, this),
-      /* @__PURE__ */ u3("div", {
+      timeline ? /* @__PURE__ */ u3("div", {
+        class: "stack",
+        children: groups.map((g) => /* @__PURE__ */ u3("section", {
+          class: "era-group",
+          children: [
+            /* @__PURE__ */ u3("h3", {
+              class: "era-heading",
+              children: [
+                /* @__PURE__ */ u3(Icon, {
+                  name: "timeline",
+                  size: 15
+                }, undefined, false, undefined, this),
+                /* @__PURE__ */ u3("span", {
+                  children: g.era
+                }, undefined, false, undefined, this),
+                /* @__PURE__ */ u3("span", {
+                  class: "count",
+                  children: g.items.length
+                }, undefined, false, undefined, this)
+              ]
+            }, undefined, true, undefined, this),
+            /* @__PURE__ */ u3("div", {
+              class: "cards",
+              children: g.items.map((e) => /* @__PURE__ */ u3(Card, {
+                e,
+                all: entries,
+                run,
+                open,
+                weave,
+                duplicate,
+                busy,
+                forceExpand: focusId === e.id,
+                jump
+              }, e.id, false, undefined, this))
+            }, undefined, false, undefined, this)
+          ]
+        }, g.era, true, undefined, this))
+      }, undefined, false, undefined, this) : /* @__PURE__ */ u3("div", {
         class: "cards",
         children: matching.map((e) => /* @__PURE__ */ u3(Card, {
           e,
+          all: entries,
           run,
           open,
-          busy
+          weave,
+          duplicate,
+          busy,
+          forceExpand: focusId === e.id,
+          jump
         }, e.id, false, undefined, this))
       }, undefined, false, undefined, this),
       !matching.length && /* @__PURE__ */ u3("section", {
@@ -943,15 +1387,16 @@ function Library({ data, busy, run, open, filter, pick, query, search }) {
             size: 32
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3("h3", {
-            children: query ? "No matching entries" : filter === "all" ? "Your first page is blank" : `No ${names[filter].toLowerCase()} yet`
+            children: query || status !== "all" ? "No matching entries" : filter === "all" ? "Your first page is blank" : `No ${names[filter].toLowerCase()} yet`
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3("p", {
-            children: query ? "Try another keyword or category." : tips[filter]
+            children: query || status !== "all" ? "Try another keyword, status or category." : tips[filter]
           }, undefined, false, undefined, this),
-          query && /* @__PURE__ */ u3("button", {
+          (query || status !== "all") && /* @__PURE__ */ u3("button", {
             class: "link",
             onClick: () => {
               search("");
+              setStatus("all");
               pick("all");
             },
             children: "Clear filters"
@@ -966,21 +1411,46 @@ function Library({ data, busy, run, open, filter, pick, query, search }) {
 var hints = {
   opening: "What happened before the first scene?",
   scene: "Which detail in this scene deserves a past?",
-  skip: "What changed while the story was away?"
+  skip: "What changed while the story was away?",
+  capture: "Which people, places or facts from recent turns should be recorded?"
 };
 var examples = {
   opening: "The river dried up last year. Who still waits at the ferry?",
   scene: "Why won’t the innkeeper accept the prince’s coins?",
-  skip: "The gates have reopened. How did the blockade change the market?"
+  skip: "The gates have reopened. How did the blockade change the market?",
+  capture: "Focus on the ferryman’s family and the toll rules we just established."
 };
-function Generator({ data, connections, models, busy, generate, cancel }) {
+var reasoningLabels = {
+  inherit: "Inherit",
+  off: "Off",
+  low: "Low",
+  medium: "Medium",
+  high: "High"
+};
+var tokenPresets = [
+  { value: 0, label: "Auto" },
+  { value: 4096, label: "4k" },
+  { value: 8192, label: "8k" },
+  { value: 16384, label: "16k" }
+];
+function clampInt(raw, fallback, min, max) {
+  const n = Number.parseInt(raw, 10);
+  if (Number.isNaN(n))
+    return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+function Generator({ data, seed, clearSeed, connections, models, busy, generate, cancel }) {
   const [b, set] = d2(() => ({
     ...data.world.author,
-    moment: data.suggestion?.kind ?? "scene",
+    moment: seed ? "scene" : data.suggestion?.kind ?? "scene",
     categories: [...categories],
     perCategory: 1,
-    focus: "",
-    elapsed: data.suggestion?.elapsed ?? ""
+    focus: seed ? `Weave connected lore around "${seed.title}".` : "",
+    elapsed: seed ? "" : data.suggestion?.elapsed ?? "",
+    era: "",
+    seedId: seed?.id,
+    tone: data.world.tone,
+    customPreset: data.world.customPreset
   }));
   const patch = (p) => set((old) => ({ ...old, ...p }));
   const [profiles, setProfiles] = d2();
@@ -989,7 +1459,9 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
   const [browse, setBrowse] = d2(false);
   const [choices, setChoices] = d2();
   const [modelIssue, setModelIssue] = d2("");
+  const [sparkOffset, setSparkOffset] = d2(0);
   const connection = profiles?.find((p) => p.id === b.connection);
+  const includedCount = data.world.entries.filter((e) => e.inGeneration).length;
   h2(() => {
     let live = true;
     setIssue("");
@@ -1031,10 +1503,17 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
   }, [browse, b.connection]);
   const total = b.perCategory * b.categories.length;
   const effective = b.model.trim() || connection?.model;
+  const momentSparks = sparks[b.moment];
+  const visibleSparks = [0, 1, 2].map((i) => momentSparks[(sparkOffset + i) % momentSparks.length]);
+  const tokenError = b.maxTokens !== 0 && (b.maxTokens < 256 || b.maxTokens > 65536);
+  function applySpark(text) {
+    patch({ focus: b.focus.trim() ? `${b.focus.trim()}
+${text}` : text });
+  }
   return /* @__PURE__ */ u3("form", {
     onSubmit: (e) => {
       e.preventDefault();
-      if (connection && effective && total && !busy)
+      if (connection && effective && total && !tokenError && !busy)
         generate(b);
     },
     children: [
@@ -1042,6 +1521,42 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
         disabled: busy,
         class: "stack",
         children: [
+          seed && b.seedId && /* @__PURE__ */ u3("aside", {
+            class: "seed row",
+            children: [
+              /* @__PURE__ */ u3(Icon, {
+                name: "link",
+                size: 16
+              }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3("span", {
+                class: "grow",
+                children: [
+                  /* @__PURE__ */ u3("b", {
+                    children: [
+                      "Weaving from ",
+                      seed.title
+                    ]
+                  }, undefined, true, undefined, this),
+                  /* @__PURE__ */ u3("span", {
+                    class: "hint",
+                    children: [
+                      "New entries will anchor to this ",
+                      seed.category.slice(0, -1) || "entry",
+                      "."
+                    ]
+                  }, undefined, true, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3(IconButton, {
+                name: "close",
+                title: "Detach anchor entry",
+                click: () => {
+                  clearSeed();
+                  patch({ seedId: undefined });
+                }
+              }, undefined, false, undefined, this)
+            ]
+          }, undefined, true, undefined, this),
           /* @__PURE__ */ u3("section", {
             class: "box stack",
             children: [
@@ -1095,70 +1610,95 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
                 ]
               }, undefined, true, undefined, this),
               connection && /* @__PURE__ */ u3(S, {
-                children: /* @__PURE__ */ u3("div", {
-                  children: [
-                    /* @__PURE__ */ u3("div", {
-                      class: "row",
-                      children: [
-                        /* @__PURE__ */ u3("label", {
-                          for: "model",
-                          class: "grow",
-                          children: "Model override"
-                        }, undefined, false, undefined, this),
-                        /* @__PURE__ */ u3("button", {
+                children: [
+                  /* @__PURE__ */ u3("div", {
+                    children: [
+                      /* @__PURE__ */ u3("div", {
+                        class: "row",
+                        children: [
+                          /* @__PURE__ */ u3("label", {
+                            for: "model",
+                            class: "grow",
+                            children: "Model override"
+                          }, undefined, false, undefined, this),
+                          /* @__PURE__ */ u3("button", {
+                            type: "button",
+                            class: "link",
+                            onClick: () => setBrowse(!browse),
+                            children: browse ? "Hide list" : "Browse models"
+                          }, undefined, false, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this),
+                      browse && (modelIssue ? /* @__PURE__ */ u3("p", {
+                        class: "hint",
+                        children: modelIssue
+                      }, undefined, false, undefined, this) : /* @__PURE__ */ u3("select", {
+                        "aria-label": "Available models",
+                        value: choices?.some((m) => m.id === b.model) ? b.model : "",
+                        onChange: (e) => patch({ model: e.currentTarget.value }),
+                        children: [
+                          /* @__PURE__ */ u3("option", {
+                            value: "",
+                            children: choices ? "Use saved model" : "Loading models…"
+                          }, undefined, false, undefined, this),
+                          choices?.map((m) => /* @__PURE__ */ u3("option", {
+                            value: m.id,
+                            children: m.label === m.id ? m.id : `${m.label} · ${m.id}`
+                          }, undefined, false, undefined, this))
+                        ]
+                      }, undefined, true, undefined, this)),
+                      /* @__PURE__ */ u3("div", {
+                        class: "input-wrap",
+                        children: [
+                          /* @__PURE__ */ u3("input", {
+                            id: "model",
+                            value: b.model,
+                            placeholder: connection.model || "Enter a model ID",
+                            maxLength: 300,
+                            onInput: (e) => patch({ model: e.currentTarget.value })
+                          }, undefined, false, undefined, this),
+                          b.model && /* @__PURE__ */ u3(IconButton, {
+                            name: "close",
+                            title: "Use saved model",
+                            click: () => patch({ model: "" })
+                          }, undefined, false, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this),
+                      /* @__PURE__ */ u3("p", {
+                        class: "hint",
+                        children: [
+                          "Blank uses ",
+                          connection.model || "the saved model",
+                          ". Your chat connection won’t change."
+                        ]
+                      }, undefined, true, undefined, this)
+                    ]
+                  }, undefined, true, undefined, this),
+                  /* @__PURE__ */ u3("div", {
+                    children: [
+                      /* @__PURE__ */ u3("label", {
+                        children: "Thinking effort"
+                      }, undefined, false, undefined, this),
+                      /* @__PURE__ */ u3("div", {
+                        class: "pills",
+                        role: "group",
+                        "aria-label": "Thinking effort",
+                        children: reasoningModes.map((mode) => /* @__PURE__ */ u3("button", {
                           type: "button",
-                          class: "link",
-                          onClick: () => setBrowse(!browse),
-                          children: browse ? "Hide list" : "Browse models"
-                        }, undefined, false, undefined, this)
-                      ]
-                    }, undefined, true, undefined, this),
-                    browse && (modelIssue ? /* @__PURE__ */ u3("p", {
-                      class: "hint",
-                      children: modelIssue
-                    }, undefined, false, undefined, this) : /* @__PURE__ */ u3("select", {
-                      "aria-label": "Available models",
-                      value: choices?.some((m) => m.id === b.model) ? b.model : "",
-                      onChange: (e) => patch({ model: e.currentTarget.value }),
-                      children: [
-                        /* @__PURE__ */ u3("option", {
-                          value: "",
-                          children: choices ? "Use saved model" : "Loading models…"
-                        }, undefined, false, undefined, this),
-                        choices?.map((m) => /* @__PURE__ */ u3("option", {
-                          value: m.id,
-                          children: m.label === m.id ? m.id : `${m.label} · ${m.id}`
+                          class: "pill",
+                          "aria-pressed": b.reasoning === mode,
+                          onClick: () => patch({ reasoning: mode }),
+                          children: reasoningLabels[mode]
                         }, undefined, false, undefined, this))
-                      ]
-                    }, undefined, true, undefined, this)),
-                    /* @__PURE__ */ u3("div", {
-                      class: "input-wrap",
-                      children: [
-                        /* @__PURE__ */ u3("input", {
-                          id: "model",
-                          value: b.model,
-                          placeholder: connection.model || "Enter a model ID",
-                          maxLength: 300,
-                          onInput: (e) => patch({ model: e.currentTarget.value })
-                        }, undefined, false, undefined, this),
-                        b.model && /* @__PURE__ */ u3(IconButton, {
-                          name: "close",
-                          title: "Use saved model",
-                          click: () => patch({ model: "" })
-                        }, undefined, false, undefined, this)
-                      ]
-                    }, undefined, true, undefined, this),
-                    /* @__PURE__ */ u3("p", {
-                      class: "hint",
-                      children: [
-                        "Blank uses ",
-                        connection.model || "the saved model",
-                        ". Your chat connection won’t change."
-                      ]
-                    }, undefined, true, undefined, this)
-                  ]
-                }, undefined, true, undefined, this)
-              }, undefined, false, undefined, this)
+                      }, undefined, false, undefined, this),
+                      /* @__PURE__ */ u3("p", {
+                        class: "hint",
+                        children: "Inherit uses your Lumiverse connection setting. Set Off for faster, direct JSON output."
+                      }, undefined, false, undefined, this)
+                    ]
+                  }, undefined, true, undefined, this)
+                ]
+              }, undefined, true, undefined, this)
             ]
           }, undefined, true, undefined, this),
           /* @__PURE__ */ u3("section", {
@@ -1168,11 +1708,14 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
                 children: "Story moment"
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3("div", {
-                class: "options",
+                class: "options grid-2",
                 children: Object.keys(moments).map((m) => /* @__PURE__ */ u3("button", {
                   type: "button",
                   "aria-pressed": b.moment === m,
-                  onClick: () => patch({ moment: m }),
+                  onClick: () => {
+                    setSparkOffset(0);
+                    patch({ moment: m });
+                  },
                   children: [
                     /* @__PURE__ */ u3(Icon, {
                       name: m
@@ -1204,24 +1747,91 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
                   }, undefined, false, undefined, this)
                 ]
               }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("div", {
+                class: "sparks-box",
+                children: [
+                  /* @__PURE__ */ u3("div", {
+                    class: "row",
+                    children: [
+                      /* @__PURE__ */ u3("span", {
+                        class: "hint grow",
+                        children: "Idea sparks"
+                      }, undefined, false, undefined, this),
+                      /* @__PURE__ */ u3("button", {
+                        type: "button",
+                        class: "link",
+                        onClick: () => setSparkOffset((n) => (n + 3) % momentSparks.length),
+                        children: [
+                          /* @__PURE__ */ u3(Icon, {
+                            name: "dice",
+                            size: 14
+                          }, undefined, false, undefined, this),
+                          " Shuffle"
+                        ]
+                      }, undefined, true, undefined, this)
+                    ]
+                  }, undefined, true, undefined, this),
+                  /* @__PURE__ */ u3("div", {
+                    class: "sparks",
+                    children: visibleSparks.map((text) => /* @__PURE__ */ u3("button", {
+                      type: "button",
+                      class: "spark",
+                      onClick: () => applySpark(text),
+                      children: [
+                        "+ ",
+                        text
+                      ]
+                    }, undefined, true, undefined, this))
+                  }, undefined, false, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
               /* @__PURE__ */ u3("label", {
                 children: [
-                  "Creative freedom",
-                  /* @__PURE__ */ u3("select", {
-                    value: b.freedom,
-                    onChange: (e) => patch({ freedom: e.currentTarget.value }),
+                  "World tone & lens",
+                  /* @__PURE__ */ u3("input", {
+                    maxLength: 600,
+                    value: b.tone,
+                    placeholder: "Optional · Melancholy folk fantasy, low magic, focus on trade…",
+                    onInput: (e) => patch({ tone: e.currentTarget.value })
+                  }, undefined, false, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("div", {
+                class: "row two-col",
+                children: [
+                  /* @__PURE__ */ u3("label", {
+                    class: "grow",
                     children: [
-                      /* @__PURE__ */ u3("option", {
-                        value: "close",
-                        children: "Stay close to canon"
-                      }, undefined, false, undefined, this),
-                      /* @__PURE__ */ u3("option", {
-                        value: "balanced",
-                        children: "Expand existing threads"
-                      }, undefined, false, undefined, this),
-                      /* @__PURE__ */ u3("option", {
-                        value: "bold",
-                        children: "Introduce bold new threads"
+                      "Creative freedom",
+                      /* @__PURE__ */ u3("select", {
+                        value: b.freedom,
+                        onChange: (e) => patch({ freedom: e.currentTarget.value }),
+                        children: [
+                          /* @__PURE__ */ u3("option", {
+                            value: "close",
+                            children: "Stay close to canon"
+                          }, undefined, false, undefined, this),
+                          /* @__PURE__ */ u3("option", {
+                            value: "balanced",
+                            children: "Expand existing threads"
+                          }, undefined, false, undefined, this),
+                          /* @__PURE__ */ u3("option", {
+                            value: "bold",
+                            children: "Introduce bold new threads"
+                          }, undefined, false, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this)
+                    ]
+                  }, undefined, true, undefined, this),
+                  /* @__PURE__ */ u3("label", {
+                    class: "grow",
+                    children: [
+                      "Era tag",
+                      /* @__PURE__ */ u3("input", {
+                        maxLength: 80,
+                        value: b.era,
+                        placeholder: "Auto from moment",
+                        onInput: (e) => patch({ era: e.currentTarget.value })
                       }, undefined, false, undefined, this)
                     ]
                   }, undefined, true, undefined, this)
@@ -1247,6 +1857,12 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
                 max: 3,
                 set: (n) => patch({ perCategory: n })
               }, undefined, false, undefined, this),
+              /* @__PURE__ */ u3(Row, {
+                title: "Include new entries in future generation",
+                description: "Turn off to keep newly generated facts out of future lore-generation context",
+                checked: b.newInGeneration,
+                change: (newInGeneration) => patch({ newInGeneration })
+              }, undefined, false, undefined, this),
               !total && /* @__PURE__ */ u3("p", {
                 class: "warning",
                 children: "Select at least one category."
@@ -1257,40 +1873,176 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
             class: "box stack",
             children: [
               /* @__PURE__ */ u3("h3", {
-                children: "Story context"
+                children: "Story context & limits"
               }, undefined, false, undefined, this),
-              /* @__PURE__ */ u3("p", {
-                class: "hint",
-                children: "Your brief and enabled lore are sent to the selected provider, prioritizing pins and scene matches."
+              /* @__PURE__ */ u3(Row, {
+                title: "Include existing world lore",
+                description: data.world.entries.length ? `${includedCount} of ${data.world.entries.length} entries marked for generation` : "Send saved entries marked for generation",
+                checked: b.includeLore,
+                change: (includeLore) => patch({ includeLore })
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(Row, {
                 title: "Recent chat",
-                description: "Up to 12 visible turns",
+                description: `Up to ${b.contextTurns} visible turns (${b.turnChars} chars each)`,
                 checked: b.recent,
                 change: (recent) => patch({ recent })
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(Row, {
                 title: "Main character card",
-                description: "Name, description, personality and scenario, if available",
+                description: `Name, description, personality and scenario (up to ${b.cardChars} chars)`,
                 checked: b.character,
                 change: (character) => patch({ character })
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3("details", {
                 children: [
                   /* @__PURE__ */ u3("summary", {
-                    children: "Read the writing preset"
+                    children: "Token & context limits"
                   }, undefined, false, undefined, this),
-                  /* @__PURE__ */ u3("p", {
-                    class: "prose",
+                  /* @__PURE__ */ u3("div", {
+                    class: "stack limits-body",
                     children: [
-                      preset,
-                      `
-
+                      /* @__PURE__ */ u3("div", {
+                        children: [
+                          /* @__PURE__ */ u3("label", {
+                            for: "max-tokens",
+                            children: "Max output tokens"
+                          }, undefined, false, undefined, this),
+                          /* @__PURE__ */ u3("div", {
+                            class: "pills",
+                            role: "group",
+                            "aria-label": "Max output token presets",
+                            children: tokenPresets.map((opt) => /* @__PURE__ */ u3("button", {
+                              type: "button",
+                              class: "pill",
+                              "aria-pressed": b.maxTokens === opt.value,
+                              onClick: () => patch({ maxTokens: opt.value }),
+                              children: opt.label
+                            }, undefined, false, undefined, this))
+                          }, undefined, false, undefined, this),
+                          /* @__PURE__ */ u3("input", {
+                            id: "max-tokens",
+                            type: "number",
+                            min: 0,
+                            max: 65536,
+                            step: 256,
+                            value: b.maxTokens,
+                            onInput: (e) => {
+                              const n = Number.parseInt(e.currentTarget.value, 10);
+                              patch({ maxTokens: Number.isNaN(n) ? 0 : Math.max(0, Math.min(65536, n)) });
+                            }
+                          }, undefined, false, undefined, this),
+                          /* @__PURE__ */ u3("p", {
+                            class: "hint",
+                            children: "0 = Auto (8,192+ with reasoning headroom). Custom values accept 256–65,536."
+                          }, undefined, false, undefined, this),
+                          tokenError && /* @__PURE__ */ u3("p", {
+                            class: "warning",
+                            children: "Use 0 for Auto, or between 256 and 65,536 tokens."
+                          }, undefined, false, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this),
+                      /* @__PURE__ */ u3("div", {
+                        class: "limits-grid",
+                        children: [
+                          /* @__PURE__ */ u3("label", {
+                            children: [
+                              "Recent turns (1–40)",
+                              /* @__PURE__ */ u3("input", {
+                                type: "number",
+                                min: 1,
+                                max: 40,
+                                value: b.contextTurns,
+                                onChange: (e) => patch({ contextTurns: clampInt(e.currentTarget.value, b.contextTurns, 1, 40) })
+                              }, undefined, false, undefined, this)
+                            ]
+                          }, undefined, true, undefined, this),
+                          /* @__PURE__ */ u3("label", {
+                            children: [
+                              "Chars per turn",
+                              /* @__PURE__ */ u3("input", {
+                                type: "number",
+                                min: 200,
+                                max: 6000,
+                                step: 100,
+                                value: b.turnChars,
+                                onChange: (e) => patch({ turnChars: clampInt(e.currentTarget.value, b.turnChars, 200, 6000) })
+                              }, undefined, false, undefined, this)
+                            ]
+                          }, undefined, true, undefined, this),
+                          /* @__PURE__ */ u3("label", {
+                            children: [
+                              "Lore budget (chars)",
+                              /* @__PURE__ */ u3("input", {
+                                type: "number",
+                                min: 0,
+                                max: 64000,
+                                step: 1000,
+                                value: b.loreBudget,
+                                onChange: (e) => patch({ loreBudget: clampInt(e.currentTarget.value, b.loreBudget, 0, 64000) })
+                              }, undefined, false, undefined, this)
+                            ]
+                          }, undefined, true, undefined, this),
+                          /* @__PURE__ */ u3("label", {
+                            children: [
+                              "Card budget (chars)",
+                              /* @__PURE__ */ u3("input", {
+                                type: "number",
+                                min: 500,
+                                max: 16000,
+                                step: 500,
+                                value: b.cardChars,
+                                onChange: (e) => patch({ cardChars: clampInt(e.currentTarget.value, b.cardChars, 500, 16000) })
+                              }, undefined, false, undefined, this)
+                            ]
+                          }, undefined, true, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this)
+                    ]
+                  }, undefined, true, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("details", {
+                children: [
+                  /* @__PURE__ */ u3("summary", {
+                    children: "Customize the writing preset"
+                  }, undefined, false, undefined, this),
+                  /* @__PURE__ */ u3("div", {
+                    class: "stack limits-body",
+                    children: [
+                      /* @__PURE__ */ u3("textarea", {
+                        "aria-label": "Custom writing preset",
+                        rows: 7,
+                        maxLength: 8000,
+                        value: b.customPreset || preset,
+                        onInput: (e) => {
+                          const val = e.currentTarget.value;
+                          patch({ customPreset: val.trim() === preset.trim() ? "" : val });
+                        }
+                      }, undefined, false, undefined, this),
+                      /* @__PURE__ */ u3("div", {
+                        class: "row",
+                        children: [
+                          /* @__PURE__ */ u3("span", {
+                            class: "hint grow",
+                            children: b.customPreset.trim() ? "Using custom preset for this chat." : "Using built-in living-history preset."
+                          }, undefined, false, undefined, this),
+                          b.customPreset.trim() && /* @__PURE__ */ u3("button", {
+                            type: "button",
+                            class: "link",
+                            onClick: () => patch({ customPreset: "" }),
+                            children: "Reset to default"
+                          }, undefined, false, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this),
+                      /* @__PURE__ */ u3("p", {
+                        class: "prose",
+                        children: [
+                          direction[b.moment],
+                          `
 `,
-                      direction[b.moment],
-                      `
-`,
-                      freedom[b.freedom]
+                          freedom[b.freedom]
+                        ]
+                      }, undefined, true, undefined, this)
                     ]
                   }, undefined, true, undefined, this)
                 ]
@@ -1321,12 +2073,13 @@ function Generator({ data, connections, models, busy, generate, cancel }) {
               class: "hint",
               children: [
                 effective ? `${effective} · ` : "",
-                "New entries become active immediately."
+                b.maxTokens > 0 ? `${b.maxTokens.toLocaleString()} max tok · ` : "",
+                "New entries enter chat immediately."
               ]
             }, undefined, true, undefined, this),
             /* @__PURE__ */ u3("button", {
               class: "primary full",
-              disabled: !connection || !effective || !total,
+              disabled: !connection || !effective || !total || tokenError,
               children: [
                 /* @__PURE__ */ u3(Icon, {
                   name: "magic"
@@ -1357,17 +2110,21 @@ var prompts = {
 };
 function Editor({
   entry,
+  initial,
   category,
   save,
   remove,
   busy
 }) {
-  const [c, pick] = d2(entry?.category ?? category);
-  const [title, setTitle] = d2(entry?.title ?? "");
-  const [text, setText] = d2(entry?.text ?? "");
-  const [words, setWords] = d2(entry?.keywords.join(", ") ?? "");
-  const [enabled, enable] = d2(entry?.enabled ?? true);
-  const [pinned, pin] = d2(entry?.pinned ?? false);
+  const source = entry ?? initial;
+  const [c, pick] = d2(source?.category ?? category);
+  const [title, setTitle] = d2(source?.title ?? "");
+  const [text, setText] = d2(source?.text ?? "");
+  const [words, setWords] = d2(source?.keywords.join(", ") ?? "");
+  const [era, setEra] = d2(source?.era ?? "");
+  const [enabled, enable] = d2(source?.enabled ?? true);
+  const [pinned, pin] = d2(source?.pinned ?? false);
+  const [inGeneration, setInGen] = d2(source?.inGeneration ?? true);
   const [confirm, ask] = d2(false);
   return /* @__PURE__ */ u3("form", {
     onSubmit: (e) => {
@@ -1378,8 +2135,10 @@ function Editor({
           title,
           text,
           keywords: words.split(",").map((w) => w.trim()).filter(Boolean),
+          era,
           enabled,
-          pinned
+          pinned,
+          inGeneration
         });
     },
     children: [
@@ -1434,17 +2193,34 @@ function Editor({
               }, undefined, false, undefined, this)
             ]
           }, undefined, true, undefined, this),
+          /* @__PURE__ */ u3("label", {
+            children: [
+              "Era or chapter",
+              /* @__PURE__ */ u3("input", {
+                value: era,
+                onInput: (e) => setEra(e.currentTarget.value),
+                maxLength: 80,
+                placeholder: "Optional · Before the opening, Three months later…"
+              }, undefined, false, undefined, this)
+            ]
+          }, undefined, true, undefined, this),
           /* @__PURE__ */ u3(Row, {
-            title: "Enabled",
-            description: "Available for scene matching and generation",
+            title: "Enabled in chat prompt",
+            description: "Available for scene matching and prompt injection",
             checked: enabled,
             change: enable
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3(Row, {
             title: "Pin to prompt",
-            description: "Always include while enabled, even without a match",
+            description: "Always include in chat while enabled, even without a match",
             checked: pinned,
             change: pin
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3(Row, {
+            title: "Include in lore generation",
+            description: "Send this fact as established canon when generating new lore",
+            checked: inGeneration,
+            change: setInGen
           }, undefined, false, undefined, this),
           entry && (confirm ? /* @__PURE__ */ u3("div", {
             class: "row",
@@ -1533,6 +2309,7 @@ function download(entries) {
 function Settings({
   data,
   run,
+  exportBook,
   busy,
   theme,
   setTheme
@@ -1540,6 +2317,9 @@ function Settings({
   const { prefs, entries } = data.world;
   const [fileError, setError] = d2("");
   const [pending, setPending] = d2();
+  const [bookName, setBookName] = d2(`Worldbuilder · ${data.name}`);
+  const [includeDisabled, setIncludeDisabled] = d2(false);
+  const [bookResult, setBookResult] = d2();
   const update = (change) => run({ type: "preferences", prefs: { ...prefs, ...change } });
   async function load(file) {
     if (!file)
@@ -1555,6 +2335,7 @@ function Settings({
       setError("Select a valid Worldbuilder JSON export with at least one entry.");
     }
   }
+  const exportableCount = includeDisabled ? entries.length : entries.filter((e) => e.enabled).length;
   return /* @__PURE__ */ u3("fieldset", {
     class: "stack",
     disabled: busy,
@@ -1668,11 +2449,75 @@ function Settings({
         class: "box stack",
         children: [
           /* @__PURE__ */ u3("h3", {
-            children: "Move or back up lore"
+            children: "Export to Lumiverse World Book"
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3("p", {
             class: "hint",
-            children: "JSON includes entries, keywords and their switches, not chat turns or connection details."
+            children: "Create a reusable native World Book from this chat’s lore so you can attach it to characters or other chats."
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3("label", {
+            children: [
+              "World Book name",
+              /* @__PURE__ */ u3("input", {
+                value: bookName,
+                maxLength: 120,
+                onInput: (e) => setBookName(e.currentTarget.value),
+                placeholder: "Worldbuilder · My World"
+              }, undefined, false, undefined, this)
+            ]
+          }, undefined, true, undefined, this),
+          /* @__PURE__ */ u3(Row, {
+            title: "Include disabled entries",
+            description: "Export disabled records as disabled World Book entries",
+            checked: includeDisabled,
+            change: setIncludeDisabled
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3("button", {
+            type: "button",
+            class: "secondary full",
+            disabled: !exportableCount,
+            onClick: async () => {
+              setBookResult(undefined);
+              const res = await exportBook(bookName, includeDisabled);
+              if (res)
+                setBookResult(res);
+            },
+            children: [
+              /* @__PURE__ */ u3(Icon, {
+                name: "book"
+              }, undefined, false, undefined, this),
+              " Save ",
+              exportableCount,
+              " ",
+              exportableCount === 1 ? "entry" : "entries",
+              " as World Book"
+            ]
+          }, undefined, true, undefined, this),
+          bookResult && /* @__PURE__ */ u3("p", {
+            class: "notice",
+            role: "status",
+            children: [
+              "Saved “",
+              bookResult.name,
+              "” with ",
+              bookResult.count,
+              " ",
+              bookResult.count === 1 ? "entry" : "entries",
+              " ",
+              "in Lumiverse World Books."
+            ]
+          }, undefined, true, undefined, this)
+        ]
+      }, undefined, true, undefined, this),
+      /* @__PURE__ */ u3("section", {
+        class: "box stack",
+        children: [
+          /* @__PURE__ */ u3("h3", {
+            children: "Move or back up lore (JSON)"
+          }, undefined, false, undefined, this),
+          /* @__PURE__ */ u3("p", {
+            class: "hint",
+            children: "JSON includes entries, keywords, eras and their switches, not chat turns or connection details."
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3("div", {
             class: "row actions",
@@ -1763,6 +2608,9 @@ function App({
   const [notice, setNotice] = d2();
   const [page, setPage] = d2("library");
   const [editing, edit] = d2();
+  const [initialDraft, setInitialDraft] = d2();
+  const [seed, setSeed] = d2();
+  const [focusId, setFocusId] = d2(null);
   const [filter, pick] = d2("all");
   const [query, search] = d2("");
   const [busy, setBusy] = d2(false);
@@ -1807,6 +2655,31 @@ function App({
   function open(next, entry) {
     setPage(next);
     edit(entry);
+    setInitialDraft(undefined);
+    if (next !== "generator")
+      setSeed(undefined);
+    setError("");
+    setNotice(undefined);
+  }
+  function weave(entry) {
+    setSeed(entry);
+    setPage("generator");
+    setError("");
+    setNotice(undefined);
+  }
+  function duplicate(entry) {
+    setInitialDraft({
+      category: entry.category,
+      title: `${entry.title} (copy)`.slice(0, 120),
+      text: entry.text,
+      keywords: [...entry.keywords],
+      era: entry.era,
+      enabled: entry.enabled,
+      pinned: false,
+      inGeneration: entry.inGeneration
+    });
+    edit(undefined);
+    setPage("editor");
     setError("");
     setNotice(undefined);
   }
@@ -1832,6 +2705,18 @@ function App({
           message: `${count} ${count === 1 ? "entry" : "entries"} added.`,
           batch: action.type === "generate" ? next.world.entries[0].batch : undefined
         });
+      } else if (action.type === "reroll") {
+        setFocusId(action.id);
+        setNotice({
+          message: "Entry rerolled.",
+          restore: result.previous
+        });
+      } else if (action.type === "restore") {
+        setNotice({ message: "Previous entry restored." });
+      } else if (action.type === "bulk") {
+        setNotice({
+          message: `Updated ${action.ids.length} ${action.ids.length === 1 ? "entry" : "entries"}.`
+        });
       } else if (page === "editor") {
         open("library");
         search("");
@@ -1849,6 +2734,30 @@ function App({
           reset((v) => v + 1);
         }
       }
+    }
+  }
+  async function exportBook(name, includeDisabled) {
+    if (busy || !chat || !data)
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await send(chat, {
+        type: "exportBook",
+        name,
+        includeDisabled,
+        revision: data.world.revision
+      });
+      if (!alive.current || !("book" in result))
+        return;
+      return result.book;
+    } catch (e) {
+      if (alive.current)
+        setError(e.message);
+      return;
+    } finally {
+      if (alive.current)
+        setBusy(false);
     }
   }
   const home = page === "library";
@@ -1909,7 +2818,7 @@ function App({
           /* @__PURE__ */ u3("h2", {
             tabIndex: -1,
             ref: title,
-            children: page === "editor" ? editing ? "Edit entry" : "Add entry" : page === "settings" ? "Prompt & settings" : "Generate lore"
+            children: page === "editor" ? editing ? "Edit entry" : initialDraft ? "Duplicate entry" : "Add entry" : page === "settings" ? "Prompt & settings" : "Generate lore"
           }, undefined, false, undefined, this)
         ]
       }, undefined, true, undefined, this),
@@ -1960,6 +2869,11 @@ function App({
                 onClick: () => run({ type: "undo", batch: notice.batch }),
                 children: "Undo batch"
               }, undefined, false, undefined, this),
+              notice.restore && /* @__PURE__ */ u3("button", {
+                class: "link",
+                onClick: () => run({ type: "restore", entry: notice.restore }),
+                children: "Undo reroll"
+              }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(IconButton, {
                 name: "close",
                 title: "Dismiss notice",
@@ -1989,12 +2903,17 @@ function App({
             busy,
             run,
             open,
+            weave,
+            duplicate,
             filter,
             pick,
             query,
-            search
+            search,
+            focusId,
+            focusEntry: setFocusId
           }, undefined, false, undefined, this) : page === "editor" ? /* @__PURE__ */ u3(Editor, {
             entry: editing,
+            initial: initialDraft,
             category: filter === "all" ? "history" : filter,
             busy,
             save: (entry) => run({ type: "save", entry, id: editing?.id }),
@@ -2002,18 +2921,20 @@ function App({
           }, undefined, false, undefined, this) : page === "settings" ? /* @__PURE__ */ u3(Settings, {
             data,
             run,
+            exportBook,
             busy,
             theme,
             setTheme
           }, undefined, false, undefined, this) : /* @__PURE__ */ u3(Generator, {
-            ...{ data, busy, connections },
+            ...{ data, seed, busy, connections },
+            clearSeed: () => setSeed(undefined),
             generate: (brief) => run({ type: "generate", brief }),
             cancel: () => cancel(chat),
             models: async (connection) => {
               const r = await send(chat, { type: "models", connection });
               return "models" in r ? r.models : [];
             }
-          }, undefined, false, undefined, this)
+          }, seed?.id ?? "gen", false, undefined, this)
         ]
       }, undefined, true, undefined, this)
     ]
@@ -2205,6 +3126,51 @@ footer .hint { text-align:center; margin:0 0 8px }
   input:not([hidden]),textarea,select { font-size:16px }
 }
 @media (prefers-reduced-motion:reduce){ * { transition:none !important } }
+
+/* v2.0 additions: pills, sparks, cross-links, timeline, bulk bar, generation limits */
+.head-tools { gap:2px; flex:none }
+.tab-count { font-size:11px; font-weight:600; opacity:.72 }
+.status-pills,.pills,.sparks,.card-actions,.backlinks,.bulk-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+.status-pills { margin-top:10px }
+.pills { margin-top:6px }
+.pill,.spark,.chip-btn,.link-chip {
+  font-size:12px; font-weight:600; padding:5px 10px; min-height:29px; border-radius:999px;
+  border:1px solid var(--line); background:var(--card); color:var(--muted);
+}
+.pill[aria-pressed=true] { background:var(--wash); border-color:var(--accent-text); color:var(--accent-text) }
+.spark { border-radius:9px; text-align:left; font-weight:500; padding:5px 9px; line-height:1.3 }
+.sparks-box { display:flex; flex-direction:column; gap:6px }
+.options.grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.two-col { align-items:flex-end }
+.limits-body { padding-top:10px }
+.limits-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.seed { border-radius:11px; padding:8px 10px 8px 13px; border:1px solid var(--notice-border); background:var(--notice-bg); color:var(--notice-ink); font-size:13px }
+.seed b { display:block; font-size:13.5px }
+.seed .hint { color:inherit; opacity:.84 }
+.bulk-bar { margin-top:8px; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card) }
+.chip-btn { border-radius:8px; color:var(--ink); background:var(--paper) }
+.era-group { display:flex; flex-direction:column; gap:9px }
+.era-heading { display:flex; align-items:center; gap:6px; font-size:15px; color:var(--muted); margin-top:4px }
+.meta-line { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px }
+.era-chip,.excluded-chip { display:inline-flex; align-items:center; padding:2px 7px; border-radius:6px; font-size:11.5px; font-weight:600 }
+.era-chip { background:var(--count-bg); color:var(--muted) }
+.excluded-chip { background:var(--warn-bg); color:var(--warn-ink) }
+.read-wrap { padding-right:4px }
+.expanded-body { display:flex; flex-direction:column; gap:10px; padding-top:4px }
+.xref { display:inline; padding:0 3px; border-radius:4px; font-weight:650; color:var(--accent-text); background:var(--wash); text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:2px }
+.link-chip { padding:3px 8px; min-height:24px; border-radius:7px; color:var(--accent-text); background:var(--wash); border-color:transparent }
+.card-actions { padding-top:6px; border-top:1px solid var(--line-soft) }
+article.focused { border-color:var(--accent-text); box-shadow:0 0 0 2px var(--dot-halo) }
+.card-top .icon[aria-pressed=false][title*='lore generation'] { opacity:.46 }
+@media(hover:hover){
+  .pill:not(:disabled):hover,.spark:not(:disabled):hover,.chip-btn:not(:disabled):hover { background:var(--hover); color:var(--ink) }
+  .xref:hover,.link-chip:hover { opacity:.84 }
+}
+@container (max-width:350px){
+  .limits-grid { grid-template-columns:minmax(0,1fr) }
+  .two-col { flex-direction:column; align-items:stretch }
+  .tab-count { display:none }
+}
 `;
 
 // src/ui/valley.svg

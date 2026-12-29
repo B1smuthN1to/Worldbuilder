@@ -16,6 +16,8 @@ const note: Draft = {
   text: 'It opens once a year.',
   pinned: false,
   enabled: true,
+  inGeneration: true,
+  era: 'Before the opening',
 }
 const brief: Brief = {
   ...emptyWorld().author,
@@ -24,7 +26,10 @@ const brief: Brief = {
   categories: ['history'],
   perCategory: 1,
   elapsed: '',
+  era: '',
   focus: '',
+  tone: '',
+  customPreset: '',
 }
 const generate: Command = { type: 'generate', revision: 0, brief }
 const save: Command = { type: 'save', revision: 0, entry: note }
@@ -34,7 +39,9 @@ const messages: LlmMessageDTO[] = [{ role: 'user', content: 'the bridge', __isCh
 test('manifest uses published Spindle names and permissions', () => {
   expect(validateIdentifier(manifest.identifier)).toBe(true)
   expect(manifest.permissions.every((p) => isValidPermission(p))).toBe(true)
+  expect(manifest.permissions).toContain('world_books')
 })
+
 function fixture() {
   let serial = 0
   let send!: Parameters<SpindleAPI['onFrontendMessage']>[0]
@@ -42,6 +49,7 @@ function fixture() {
   const db = new Map<string, World>()
   const replies = new Map<string, Reply>()
   const calls: any[] = []
+  const books: any[] = []
   const state: {
     unreadable: boolean
     chatReads: number
@@ -81,6 +89,7 @@ function fixture() {
       }),
     },
     connections: {
+      list: async () => [{ id: 'saved', provider: 'sample', model: 'default', is_default: true }],
       get: async (id: string, userId: string) =>
         id === 'saved' && userId === 'user'
           ? {
@@ -97,20 +106,30 @@ function fixture() {
             }
           : null,
     },
+    world_books: {
+      create: async (input: any) => {
+        const b = { id: `book-${++serial}`, ...input, entries: [] as any[] }
+        books.push(b)
+        return b
+      },
+      entries: {
+        create: async (bookId: string, input: any) => {
+          const e = { id: `wb-${++serial}`, ...input }
+          books.find((b) => b.id === bookId)?.entries.push(e)
+          return e
+        },
+      },
+    },
     generate: {
       raw: async (i: unknown) => {
         calls.push(i)
         return state.raw(i)
       },
-      ...(true
-        ? {
-            rawStream(i: unknown) {
-              if (!state.rawStream) throw new Error('rawStream not mocked')
-              calls.push({ ...(i as object), __stream: true })
-              return state.rawStream(i)
-            },
-          }
-        : {}),
+      rawStream(i: unknown) {
+        if (!state.rawStream) throw new Error('rawStream not mocked')
+        calls.push({ ...(i as object), __stream: true })
+        return state.rawStream(i)
+      },
     },
     onFrontendMessage: (cb: typeof send) => {
       send = cb
@@ -128,6 +147,7 @@ function fixture() {
   return {
     calls,
     db,
+    books,
     state,
     async request(command: Command, chat = 'a', user = 'user', request = `req-${++serial}`) {
       await send({ chat, command, request }, user, 'only-this-tab')
@@ -138,6 +158,7 @@ function fixture() {
       intercept(messages, { chatId, userId, generationType } as Parameters<typeof intercept>[1]),
   }
 }
+
 test('entry appears on the next matching chat prompt, never in other chats or users', async () => {
   const f = fixture()
   await f.request({ type: 'load' })
@@ -161,6 +182,56 @@ test('entry appears on the next matching chat prompt, never in other chats or us
   await f.request({ type: 'delete', revision: 2, id: e.id })
   expect(f.db.get('userworlds/a.json')?.entries).toHaveLength(0)
 })
+
+test('custom maxTokens, reasoning override, newInGeneration, reroll/restore, bulk, and World Book export work', async () => {
+  const f = fixture()
+  const genRes = await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: { ...brief, maxTokens: 6144, reasoning: 'low', newInGeneration: false, tone: 'Misty harbor' },
+  })
+  if (!('snapshot' in genRes)) throw new Error('Expected generation')
+  expect(f.calls[0].parameters.max_tokens).toBe(6144)
+  expect(f.calls[0].reasoning).toEqual({ source: 'custom', apiReasoning: true, effort: 'low' })
+  const entry = genRes.snapshot.world.entries[0]
+  expect(entry.inGeneration).toBe(false)
+  expect(genRes.snapshot.world.tone).toBe('Misty harbor')
+
+  // Bulk update turns inGeneration back on
+  const bulkRes = await f.request({
+    type: 'bulk',
+    revision: 1,
+    ids: [entry.id],
+    patch: { inGeneration: true, pinned: true },
+  })
+  if (!('snapshot' in bulkRes)) throw new Error('Expected bulk')
+  expect(bulkRes.snapshot.world.entries[0].inGeneration).toBe(true)
+  expect(bulkRes.snapshot.world.entries[0].pinned).toBe(true)
+
+  // Reroll replaces in place while preserving flags, and restore undoes it
+  f.state.raw = async () => ({
+    content: JSON.stringify({ entries: [{ ...note, title: 'Salt Bridge II', text: 'Rebuilt in stone.' }] }),
+  })
+  const rerolled = await f.request({ type: 'reroll', revision: 2, id: entry.id })
+  if (!('snapshot' in rerolled) || !rerolled.previous) throw new Error('Expected reroll')
+  expect(rerolled.snapshot.world.entries[0].title).toBe('Salt Bridge II')
+  expect(rerolled.snapshot.world.entries[0].pinned).toBe(true)
+  const restored = await f.request({ type: 'restore', revision: 3, entry: rerolled.previous })
+  if (!('snapshot' in restored)) throw new Error('Expected restore')
+  expect(restored.snapshot.world.entries[0].title).toBe('Salt Road')
+
+  // Export to native Lumiverse World Book
+  const exported = await f.request({
+    type: 'exportBook',
+    revision: 4,
+    name: 'Amber Vale Book',
+    includeDisabled: false,
+  })
+  if (!('book' in exported)) throw new Error('Expected book export')
+  expect(exported.book).toMatchObject({ name: 'Amber Vale Book', count: 1 })
+  expect(f.books[0].entries[0]).toMatchObject({ constant: true, disabled: false })
+})
+
 test('chat ownership checked before message reads, provider work and storage writes', async () => {
   const f = fixture()
   f.state.canReadChat = false
@@ -169,6 +240,7 @@ test('chat ownership checked before message reads, provider work and storage wri
   expect(f.calls).toHaveLength(0)
   expect(f.db.size).toBe(0)
 })
+
 test('concurrent writes do not clobber changes and invalid storage never causes a chat failure', async () => {
   const f = fixture()
   const results = await Promise.all([f.request(save), f.request(save)])
@@ -180,6 +252,7 @@ test('concurrent writes do not clobber changes and invalid storage never causes 
   )
   expect(f.db.get('userworlds/a.json')?.revision).toBe(1)
 })
+
 test('late model completion cannot overwrite an intervening edit', async () => {
   const f = fixture()
   const deferred = Promise.withResolvers<typeof payload>()
@@ -196,6 +269,7 @@ test('late model completion cannot overwrite an intervening edit', async () => {
   expect(await slow).toHaveProperty('error')
   expect(f.db.get('userworlds/a.json')?.entries[0].origin).toBe('manual')
 })
+
 test('early cancellation and malformed output leave the world unchanged', async () => {
   const f = fixture()
   const job = f.request(generate, 'a', 'user', 'job')
@@ -206,6 +280,7 @@ test('early cancellation and malformed output leave the world unchanged', async 
   expect(await f.request(generate)).toHaveProperty('error')
   expect(f.db.size).toBe(0)
 })
+
 test('import is validated, duplicate titles are skipped and invalid rows roll back', async () => {
   const f = fixture()
   await f.request(save)

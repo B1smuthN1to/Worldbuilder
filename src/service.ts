@@ -1,9 +1,24 @@
-import type { ConnectionProfileDTO, GenerationRequestDTO, SpindleAPI } from 'lumiverse-spindle-types'
-import { check, draft, emptyWorld, identity, parseEntries, preferences, readBrief, readStored } from './world'
-import type { Action, Entry, Reply, Request, Result, Snapshot, World } from './world'
+import type {
+  ConnectionProfileDTO,
+  GenerationReasoningOverrideDTO,
+  GenerationRequestDTO,
+  SpindleAPI,
+} from 'lumiverse-spindle-types'
+import {
+  check,
+  draft,
+  emptyWorld,
+  identity,
+  names,
+  parseEntries,
+  preferences,
+  readBrief,
+  readStored,
+} from './world'
+import type { Action, Brief, Entry, ReasoningMode, Reply, Request, Result, Snapshot, World } from './world'
 import { suggest, type Turn } from './moments'
 import { inject, recall } from './recall'
-import { generationMessages } from './generation'
+import { generationMessages, rerollMessages } from './generation'
 
 const validId = (id: string) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id)
 const worldFile = (id: string) => `worlds/${id}.json`
@@ -19,12 +34,25 @@ type RawGenerationOutput = {
 const blockedFinish = /safety|content_filter|prohibited|recitation|refusal|block/i
 const lengthFinish = /length|max_tokens/i
 
-function outputBudget(totalEntries: number, connection: ConnectionProfileDTO): number {
+function reasoningOverride(mode: ReasoningMode): GenerationReasoningOverrideDTO | undefined {
+  if (mode === 'inherit') return undefined
+  if (mode === 'off') return { source: 'off' }
+  return { source: 'custom', apiReasoning: true, effort: mode }
+}
+
+function outputBudget(
+  totalEntries: number,
+  connection: ConnectionProfileDTO,
+  mode: ReasoningMode,
+  customMaxTokens: number,
+): number {
+  if (customMaxTokens > 0) return customMaxTokens
   const base = 2048 + totalEntries * 600
+  if (mode === 'off') return Math.max(4096, base)
   const bound = connection.reasoning_bindings?.settings as
     | { apiReasoning?: boolean; reasoningEffort?: string }
     | undefined
-  const effort = bound?.apiReasoning ? bound.reasoningEffort : undefined
+  const effort = mode !== 'inherit' ? mode : bound?.apiReasoning ? bound.reasoningEffort : undefined
   const floor = effort === 'max' ? 40960 : effort === 'high' ? 20480 : effort === 'medium' ? 12288 : 8192
   return Math.max(floor, base)
 }
@@ -77,6 +105,7 @@ async function generateWithFallback(
   api: SpindleAPI,
   baseInput: GenerationRequestDTO & { provider: string; model: string },
   totalEntries: number,
+  customMaxTokens: number,
   signal: AbortSignal,
 ): Promise<string> {
   signal.throwIfAborted()
@@ -102,7 +131,7 @@ async function generateWithFallback(
     reasoning: { source: 'off' },
     parameters: {
       ...baseInput.parameters,
-      max_tokens: Math.max(4096, 2048 + totalEntries * 600),
+      max_tokens: customMaxTokens > 0 ? customMaxTokens : Math.max(4096, 2048 + totalEntries * 600),
     },
   }
 
@@ -134,12 +163,20 @@ async function generateWithFallback(
     lengthFinish.test(second?.finish_reason || '')
   ) {
     throw new Error(
-      `The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ''}. Try another model, a smaller batch, or lower reasoning effort on this connection.`,
+      `The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ''}. Try raising Max output tokens, setting Thinking to Off, or choosing a smaller batch.`,
     )
   }
   throw new Error(
     `The model returned no text${reason ? ` (${reason})` : ''}. Try another model or a smaller batch.`,
   )
+}
+
+function defaultEra(b: Brief): string {
+  if (b.era.trim()) return b.era.trim()
+  if (b.moment === 'skip') return b.elapsed.trim() || 'After the time skip'
+  if (b.moment === 'opening') return 'Before the opening'
+  if (b.moment === 'capture') return 'Captured from chat'
+  return 'Ongoing scene'
 }
 
 export function register(api: SpindleAPI) {
@@ -201,6 +238,38 @@ export function register(api: SpindleAPI) {
       case 'preferences':
         w.prefs = preferences(action.prefs)
         break
+      case 'worldMeta':
+        check(typeof action.tone === 'string' && action.tone.trim().length <= 600, 'World tone is too long.')
+        check(
+          typeof action.customPreset === 'string' && action.customPreset.trim().length <= 8000,
+          'Custom writing preset is too long.',
+        )
+        w.tone = action.tone.trim()
+        w.customPreset = action.customPreset.trim()
+        break
+      case 'bulk': {
+        check(Array.isArray(action.ids) && action.ids.length > 0, 'Select at least one entry.')
+        const targets = new Set(action.ids)
+        let changed = 0
+        for (const e of w.entries) {
+          if (!targets.has(e.id)) continue
+          if (typeof action.patch.enabled === 'boolean') e.enabled = action.patch.enabled
+          if (typeof action.patch.inGeneration === 'boolean') e.inGeneration = action.patch.inGeneration
+          if (typeof action.patch.pinned === 'boolean') e.pinned = action.patch.pinned
+          changed++
+        }
+        check(changed > 0, conflict)
+        break
+      }
+      case 'restore': {
+        const prev = action.entry
+        check(typeof prev?.id === 'string', 'Invalid entry to restore.')
+        const data = draft(prev)
+        const existing = w.entries.find((e) => e.id === prev.id)
+        check(existing, conflict)
+        Object.assign(existing, data, { origin: prev.origin, batch: prev.batch })
+        break
+      }
       case 'undo':
         check(action.batch && w.entries.some((e) => e.batch === action.batch), conflict)
         w.entries = w.entries.filter((e) => e.batch !== action.batch)
@@ -235,36 +304,82 @@ export function register(api: SpindleAPI) {
     // Verify ownership before accessing message APIs, which take only a chat ID.
     const info = await api.chats.get(chat, userId)
     check(info && info.id === chat, 'Chat unavailable. Open a chat and grant Chats permission.')
+
+    const desiredTail =
+      command.type === 'generate'
+        ? Math.max(16, (command.brief?.contextTurns ?? 12) + 8)
+        : command.type === 'reroll'
+          ? 48
+          : 16
     let turns: Turn[] = []
     let warning = ''
     try {
       turns = (
         await api.chat.getMessages(chat, {
-          tail: 16,
+          tail: desiredTail,
           light: true,
           includeExtra: false,
           ownMetadataOnly: true,
         })
-      )
-        .filter((t) => !t.hidden && t.role !== 'system')
-        .slice(-12)
+      ).filter((t) => !t.hidden && t.role !== 'system')
     } catch {
       warning = 'Recent turns unavailable. Check Chat Mutation permission for scene suggestions and preview.'
     }
+    const previewTurns = turns.slice(-12)
+
     function snapshot(world: World): Snapshot {
       return {
         world,
         name: info!.name || 'Untitled chat',
         warning,
         suggestion:
-          !warning && world.prefs.suggest ? suggest(turns, !!world.entries.length, world.dismissed) : null,
+          !warning && world.prefs.suggest
+            ? suggest(previewTurns, !!world.entries.length, world.dismissed)
+            : null,
         preview: recall(
           world,
-          turns.map((t) => t.content),
+          previewTurns.map((t) => t.content),
         ),
       }
     }
     if (command.type === 'load') return { snapshot: snapshot(await load(chat, userId)) }
+
+    if (command.type === 'exportBook') {
+      check(
+        api.world_books && typeof api.world_books.create === 'function',
+        'World Book export requires World Books permission. Enable it in Lumiverse Extensions.',
+      )
+      const w = await load(chat, userId)
+      const list = command.includeDisabled ? w.entries : w.entries.filter((e) => e.enabled)
+      check(list.length > 0, 'No entries available to export to a World Book.')
+      const name = (command.name || '').trim().slice(0, 120) || `Worldbuilder · ${info.name || 'World'}`
+      const book = await api.world_books.create(
+        {
+          name,
+          description: `Exported from Worldbuilder (${info.name || 'chat'}).${w.tone ? ` Tone: ${w.tone}` : ''}`,
+        },
+        userId,
+      )
+      let order = 100
+      for (const e of list) {
+        const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))]
+        await api.world_books.entries.create(
+          book.id,
+          {
+            comment: `[${names[e.category]}] ${e.title}${e.era ? ` · ${e.era}` : ''}`,
+            key: keys,
+            content: e.text,
+            constant: e.pinned,
+            disabled: !e.enabled,
+            match_whole_words: true,
+            order_value: order--,
+          },
+          userId,
+        )
+      }
+      return { book: { id: book.id, name: book.name, count: list.length } }
+    }
+
     async function commit(change: (w: World) => Promise<void>, revision: number, signal?: AbortSignal) {
       return locked(key, async () => {
         const w = await load(chat, userId)
@@ -276,14 +391,72 @@ export function register(api: SpindleAPI) {
         return { snapshot: snapshot(w) }
       })
     }
-    if (command.type !== 'generate') return commit((w) => mutate(w, command), command.revision)
+
+    if (command.type !== 'generate' && command.type !== 'reroll') {
+      return commit((w) => mutate(w, command), command.revision)
+    }
 
     check(signal, 'No generation session.')
     signal.throwIfAborted()
-    const b = readBrief(command.brief)
-    check(!b.recent || !warning, warning)
     const w = await load(chat, userId)
     check(w.revision === command.revision, conflict)
+
+    if (command.type === 'reroll') {
+      const target = w.entries.find((e) => e.id === command.id)
+      check(target, conflict)
+      const previous = structuredClone(target)
+      const a = w.author
+      let connection: ConnectionProfileDTO | null = a.connection
+        ? await api.connections.get(a.connection, userId)
+        : null
+      if (!connection) {
+        const list = await api.connections.list(userId)
+        connection = list.find((c) => c.is_default) ?? list[0] ?? null
+      }
+      check(connection, 'Save an LLM connection in Lumiverse to reroll entries.')
+      const model = a.model || connection.model
+      check(model, 'Choose or enter a model ID in Generate lore first.')
+      const card =
+        a.character && info.character_id ? await api.characters.get(info.character_id, userId) : null
+      const input = {
+        type: 'raw' as const,
+        userId,
+        connection_id: connection.id,
+        provider: connection.provider,
+        model,
+        messages: rerollMessages(w, target, a, turns, card),
+        reasoning: reasoningOverride(a.reasoning),
+        signal,
+        parameters: { max_tokens: outputBudget(1, connection, a.reasoning, a.maxTokens) },
+      }
+      const content = await generateWithFallback(api, input, 1, a.maxTokens, signal)
+      const [replacement] = parseEntries(
+        content,
+        { categories: [target.category], perCategory: 1, newInGeneration: target.inGeneration },
+        w.entries,
+        target.era,
+      )
+      const res = await commit(
+        async (current) => {
+          const slot = current.entries.find((e) => e.id === target.id)
+          check(slot, conflict)
+          Object.assign(slot, {
+            ...replacement,
+            enabled: slot.enabled,
+            pinned: slot.pinned,
+            inGeneration: slot.inGeneration,
+            era: slot.era,
+            origin: 'generated' as const,
+          })
+        },
+        command.revision,
+        signal,
+      )
+      return { ...res, previous }
+    }
+
+    const b = readBrief(command.brief)
+    check(!b.recent || !warning, warning)
     const connection = await api.connections.get(b.connection, userId)
     check(connection, 'That connection is no longer available. Choose another saved connection.')
     const model = b.model || connection.model
@@ -298,11 +471,13 @@ export function register(api: SpindleAPI) {
       provider: connection.provider,
       model,
       messages: generationMessages(w, b, turns, card),
+      reasoning: reasoningOverride(b.reasoning),
       signal,
-      parameters: { max_tokens: outputBudget(totalEntries, connection) },
+      parameters: { max_tokens: outputBudget(totalEntries, connection, b.reasoning, b.maxTokens) },
     }
-    const content = await generateWithFallback(api, input, totalEntries, signal)
-    const rows = parseEntries(content, b, w.entries)
+    const content = await generateWithFallback(api, input, totalEntries, b.maxTokens, signal)
+    const era = defaultEra(b)
+    const rows = parseEntries(content, b, w.entries, era)
     const batch = await id()
     const added = await Promise.all(
       rows.map(async (row) => ({ ...row, id: await id(), origin: 'generated' as const, batch })),
@@ -315,7 +490,17 @@ export function register(api: SpindleAPI) {
           freedom: b.freedom,
           recent: b.recent,
           character: b.character,
+          reasoning: b.reasoning,
+          includeLore: b.includeLore,
+          newInGeneration: b.newInGeneration,
+          maxTokens: b.maxTokens,
+          contextTurns: b.contextTurns,
+          turnChars: b.turnChars,
+          loreBudget: b.loreBudget,
+          cardChars: b.cardChars,
         }
+        current.tone = b.tone
+        current.customPreset = b.customPreset
         current.entries.unshift(...added)
         current.dismissed = snapshot(w).suggestion?.key ?? w.dismissed
       },
@@ -325,7 +510,7 @@ export function register(api: SpindleAPI) {
   }
 
   async function dispatch(req: Request, userId: string) {
-    if (req.command.type !== 'generate') return handle(req, userId)
+    if (req.command.type !== 'generate' && req.command.type !== 'reroll') return handle(req, userId)
     // Track cancellation before even the first chat read. Never hold a write lock
     // during model work: the revision check protects the final commit instead.
     const key = `${userId}:${req.chat}`

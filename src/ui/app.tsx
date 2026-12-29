@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import type { Action, Command, Entry, Result, Snapshot } from '../world'
+import type { Action, BookResult, Command, Draft, Entry, Result, Snapshot } from '../world'
 import { IconButton } from './common'
 import { Library, type Filter, type Page } from './library'
 import { Icon } from './icons'
@@ -18,7 +18,7 @@ type Props = {
   resolvedTheme: 'light' | 'dark'
   setTheme: (next: ThemeMode) => void
 }
-type Notice = { message: string; batch?: string }
+type Notice = { message: string; batch?: string; restore?: Entry }
 export function App({
   chat,
   sequence,
@@ -35,6 +35,9 @@ export function App({
   const [notice, setNotice] = useState<Notice>()
   const [page, setPage] = useState<Page>('library')
   const [editing, edit] = useState<Entry>()
+  const [initialDraft, setInitialDraft] = useState<Draft>()
+  const [seed, setSeed] = useState<Entry>()
+  const [focusId, setFocusId] = useState<string | null>(null)
   const [filter, pick] = useState<Filter>('all')
   const [query, search] = useState('')
   const [busy, setBusy] = useState(false)
@@ -76,12 +79,40 @@ export function App({
         if (alive.current && version === ticket.current) setError(e.message)
       })
   }, [sequence, reload])
+
   function open(next: Page, entry?: Entry) {
     setPage(next)
     edit(entry)
+    setInitialDraft(undefined)
+    if (next !== 'generator') setSeed(undefined)
     setError('')
     setNotice(undefined)
   }
+
+  function weave(entry: Entry) {
+    setSeed(entry)
+    setPage('generator')
+    setError('')
+    setNotice(undefined)
+  }
+
+  function duplicate(entry: Entry) {
+    setInitialDraft({
+      category: entry.category,
+      title: `${entry.title} (copy)`.slice(0, 120),
+      text: entry.text,
+      keywords: [...entry.keywords],
+      era: entry.era,
+      enabled: entry.enabled,
+      pinned: false,
+      inGeneration: entry.inGeneration,
+    })
+    edit(undefined)
+    setPage('editor')
+    setError('')
+    setNotice(undefined)
+  }
+
   async function run(action: Action) {
     if (busy || !chat || !data) return
     ticket.current++
@@ -102,6 +133,18 @@ export function App({
           message: `${count} ${count === 1 ? 'entry' : 'entries'} added.`,
           batch: action.type === 'generate' ? next.world.entries[0].batch : undefined,
         })
+      } else if (action.type === 'reroll') {
+        setFocusId(action.id)
+        setNotice({
+          message: 'Entry rerolled.',
+          restore: result.previous,
+        })
+      } else if (action.type === 'restore') {
+        setNotice({ message: 'Previous entry restored.' })
+      } else if (action.type === 'bulk') {
+        setNotice({
+          message: `Updated ${action.ids.length} ${action.ids.length === 1 ? 'entry' : 'entries'}.`,
+        })
       } else if (page === 'editor') {
         open('library')
         search('')
@@ -119,6 +162,28 @@ export function App({
       }
     }
   }
+
+  async function exportBook(name: string, includeDisabled: boolean): Promise<BookResult | undefined> {
+    if (busy || !chat || !data) return undefined
+    setBusy(true)
+    setError('')
+    try {
+      const result = await send(chat, {
+        type: 'exportBook',
+        name,
+        includeDisabled,
+        revision: data.world.revision,
+      })
+      if (!alive.current || !('book' in result)) return undefined
+      return result.book
+    } catch (e) {
+      if (alive.current) setError((e as Error).message)
+      return undefined
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
   const home = page === 'library'
   return (
     <main ref={main}>
@@ -156,7 +221,9 @@ export function App({
             {page === 'editor'
               ? editing
                 ? 'Edit entry'
-                : 'Add entry'
+                : initialDraft
+                  ? 'Duplicate entry'
+                  : 'Add entry'
               : page === 'settings'
                 ? 'Prompt & settings'
                 : 'Generate lore'}
@@ -190,6 +257,11 @@ export function App({
                 Undo batch
               </button>
             )}
+            {notice.restore && (
+              <button class="link" onClick={() => run({ type: 'restore', entry: notice.restore! })}>
+                Undo reroll
+              </button>
+            )}
             <IconButton name="close" title="Dismiss notice" click={() => setNotice(undefined)} />
           </aside>
         )}
@@ -202,20 +274,38 @@ export function App({
         ) : !data ? (
           !error && <p role="status">Opening your world…</p>
         ) : home ? (
-          <Library {...{ data, busy, run, open, filter, pick, query, search }} />
+          <Library
+            {...{
+              data,
+              busy,
+              run,
+              open,
+              weave,
+              duplicate,
+              filter,
+              pick,
+              query,
+              search,
+              focusId,
+              focusEntry: setFocusId,
+            }}
+          />
         ) : page === 'editor' ? (
           <Editor
             entry={editing}
+            initial={initialDraft}
             category={filter === 'all' ? 'history' : filter}
             busy={busy}
             save={(entry) => run({ type: 'save', entry, id: editing?.id })}
             remove={() => editing && run({ type: 'delete', id: editing.id })}
           />
         ) : page === 'settings' ? (
-          <Settings {...{ data, run, busy, theme, setTheme }} />
+          <Settings {...{ data, run, exportBook, busy, theme, setTheme }} />
         ) : (
           <Generator
-            {...{ data, busy, connections }}
+            key={seed?.id ?? 'gen'}
+            {...{ data, seed, busy, connections }}
+            clearSeed={() => setSeed(undefined)}
             generate={(brief) => run({ type: 'generate', brief })}
             cancel={() => cancel(chat)}
             models={async (connection) => {

@@ -36,20 +36,25 @@ Use a current Lumiverse build with Spindle frontend/backend UUIDs, user storage,
 
 As the server owner or admin, [download the repository ZIP](https://github.com/B1smuthN1to/Worldbuilder/archive/refs/heads/main.zip) and extract it. Copy `spindle.json`, `dist/`, and `licenses/` from the extracted folder into `{DATA_DIR}/extensions/worldbuilder/`. The compiled bundles are included; no build is needed.
 
-Alternatively, if you already have the packaged `Worldbuilder-1.1.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
+Alternatively, if you already have the packaged `Worldbuilder-2.0.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
 
 </details>
 
 ## Using it
 
-- **Add entry:** Choose a category and enter a title, lore, and optional comma-separated keywords. Aliases, distinctive places, and proper names make good triggers. Click an entry to expand it. Use the pencil to edit, move or delete it. Its switch disables the entire entry, including any pin.
-- **Generate lore:** Pick a saved connection. Leave the override blank for its saved model, choose **Browse models** for the provider's list, or type a model ID. Browsing contacts the provider for a list, not a generation. The choice is remembered in this chat after a successful generation; neither the saved profile nor the normal chat model is modified.
-- **Story moment:** Select Opening, Ongoing scene, or Time skip. For a skip, give the elapsed time and any boundaries. Example: *Six months passed while the bridge was closed. Show how each bank adapted without deciding where my character went.* Choose creative freedom and 1–3 entries per selected category. The default is one of each, expanding existing threads first.
-- **Suggestions:** A drawer badge, Extras label, and dismissible card offer an opening when the world is empty and there are at most two visible turns, or a time skip when recent text contains a cue such as “three months later.” Detection is a local English-language heuristic over the last three visible turns. It can miss subtle transitions or flag quoted text. Choose any mode manually, or switch offers off in settings. The model only runs when you press **Generate N entries**.
-- **Results:** Valid batches are saved immediately as enabled, unpinned entries. They become eligible for the next matching reply. Use **Undo batch** immediately, or edit, pin, disable, or delete individual records later. Thinking and reasoning models receive expanded output-token headroom; if a model exhausts its budget on thinking or returns an empty non-streaming reply, Worldbuilder automatically retries once with reasoning turned off (or via streaming) before reporting the provider stop reason. An invalid count, duplicate title in a category, or malformed reply rejects the entire batch. Try a smaller batch or a different model. **Stop** requests cancellation, not a refund of any provider charges.
-- **Preview:** See what matches, why, and the proposed prompt text. Adjust recent turns and number of matches, or pause injection for this chat. Check Lumiverse's **Prompt Breakdown → Worldbuilder · Living history** for the actual inserted block; a preset may filter or transform messages before matching.
+- **Add or duplicate an entry:** Choose History, Characters, or Groups and enter a title, lore, optional comma-separated keywords, and an optional **Era / chapter** tag. Click any card to expand it. Use the pencil to edit, move, or delete it, or click **Duplicate** on an expanded card to branch a copy.
+- **Control chat prompt vs. generation context independently:** Each entry has three independent controls:
+  - **Enabled** (switch): whether the entry can enter the chat story prompt.
+  - **Pin** (pin icon): always include in the chat prompt while enabled.
+  - **Include in lore generation** (layers icon & editor switch): whether this fact is sent as established canon when generating new lore. Turn it off on any card—or turn off **Include new entries in future generation** in the generator—to keep specific facts out of future generation calls.
+- **Generate lore & Thinking control:** Pick a saved connection, leave the model override blank or browse/enter a different model ID, and choose a **Thinking effort** (`Inherit`, `Off`, `Low`, `Medium`, or `High`). Your saved chat connection is never modified.
+- **Story moments, World Tone & Idea Sparks:** Choose **Opening**, **Ongoing scene**, **Time skip**, or **Capture canon** (which distills already-mentioned details from recent chat turns). Add an optional **World tone & lens** saved per chat, click **Idea sparks** (with **Shuffle**) for quick prompts, and optionally customize the base writing preset under **Customize the writing preset** (with one-click reset).
+- **Token & context limits:** Expand **Token & context limits** in the generator to configure **Max output tokens** (`0` = Auto with reasoning headroom, or `256–65,536` with quick `Auto / 4k / 8k / 16k` presets), **Recent turns** (`1–40`), **Chars per turn** (`200–6,000`), **Existing lore budget** (`0–64,000` chars), and **Character card budget** (`500–16,000` chars).
+- **Weave, Reroll & Cross-links:** Expand any entry to click highlighted **cross-links** and **Mentioned by** backlinks, click **Weave from this** to anchor new generations directly to that entry, or click **Reroll** to replace just that single entry in place (with **Undo reroll**).
+- **Timeline, filters & bulk actions:** Toggle **Era timeline** view to group entries by chapter/era, filter by status (`In scene`, `Pinned`, `In gen`, `Excluded from gen`, `Disabled`), or open **Bulk actions** to enable/disable or include/exclude all visible entries in one click.
+- **Suggestions & Results:** Opening and time-skip cues appear as dismissible suggestions and never call the model automatically. Valid batches become active immediately with **Undo batch**. Thinking models receive expanded token headroom; if a model exhausts its budget on thinking or returns an empty non-streaming reply, Worldbuilder automatically retries once with reasoning turned off (or via streaming) before reporting the provider stop reason.
 - **Appearance (Light / Dark / Auto):** Use the sun/moon button in the header for a quick switch, or choose **Auto**, **Light**, or **Dark** under **Prompt & settings**. Auto follows your Lumiverse or system theme and persists across chats.
-- **Export / Import:** Save a JSON copy of this chat's entries, including switches, pins and keywords. A confirmed import merges into the current world, skipping duplicate titles in the same category. The file contains lore, not connection settings, card data or a chat transcript. Review imported lore before using it.
+- **Native World Book & JSON Export / Import:** Save a chat’s lore directly into a reusable **Lumiverse World Book** under **Prompt & settings**, or export/import validated JSON backups.
 
 ## How lore enters a story
 
@@ -70,6 +75,7 @@ The separate **worldbuilding provider** receives your brief, enabled lore (up to
 | `characters` | Read the main card when requested. No card writes. |
 | `generation` | Look up saved connections and available models; generate through the selected profile. |
 | `interceptor` | Insert matching lore with Prompt Breakdown attribution. |
+| `world_books` | Export this chat’s lore into a reusable native Lumiverse World Book when you click Save as World Book. |
 
 World files use **Spindle user storage**, `worlds/<chatId>.json`. Changing chats switches worlds; the extension does not automatically merge forks or delete saved files when a chat is removed. Model requests are bounded to 150 seconds. The backend checks each world's revision before committing to avoid overwriting simultaneous edits. A conflict requires reloading the current world.
 

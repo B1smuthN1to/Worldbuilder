@@ -4,9 +4,14 @@ import { freedom } from './preset'
 export const categories = ['history', 'characters', 'groups'] as const
 export type Category = (typeof categories)[number]
 export const names = { history: 'History', characters: 'Characters', groups: 'Groups' }
-export type Lore = { category: Category; title: string; text: string; keywords: string[] }
-export type Draft = Lore & { enabled: boolean; pinned: boolean }
+
+export const reasoningModes = ['inherit', 'off', 'low', 'medium', 'high'] as const
+export type ReasoningMode = (typeof reasoningModes)[number]
+
+export type Lore = { category: Category; title: string; text: string; keywords: string[]; era?: string }
+export type Draft = Lore & { enabled: boolean; pinned: boolean; inGeneration: boolean; era: string }
 export type Entry = Draft & { id: string; origin: 'manual' | 'generated' | 'imported'; batch?: string }
+
 export type Preferences = {
   inject: boolean
   suggest: boolean
@@ -19,13 +24,25 @@ export type Author = {
   freedom: keyof typeof freedom
   recent: boolean
   character: boolean
+  reasoning: ReasoningMode
+  includeLore: boolean
+  newInGeneration: boolean
+  maxTokens: number
+  contextTurns: number
+  turnChars: number
+  loreBudget: number
+  cardChars: number
 }
 export type Brief = Author & {
   moment: Moment
   elapsed: string
+  era: string
   focus: string
   perCategory: number
   categories: Category[]
+  seedId?: string
+  tone: string
+  customPreset: string
 }
 export type World = {
   version: 1
@@ -34,17 +51,41 @@ export type World = {
   prefs: Preferences
   author: Author
   dismissed: string
+  tone: string
+  customPreset: string
 }
+
+export function defaultAuthor(): Author {
+  return {
+    connection: '',
+    model: '',
+    freedom: 'balanced',
+    recent: true,
+    character: true,
+    reasoning: 'inherit',
+    includeLore: true,
+    newInGeneration: true,
+    maxTokens: 0,
+    contextTurns: 12,
+    turnChars: 1200,
+    loreBudget: 16000,
+    cardChars: 6000,
+  }
+}
+
 export function emptyWorld(): World {
   return {
     version: 1,
     revision: 0,
     entries: [],
     dismissed: '',
+    tone: '',
+    customPreset: '',
     prefs: { inject: true, suggest: true, lookback: 6, matches: 6 },
-    author: { connection: '', model: '', freedom: 'balanced', recent: true, character: true },
+    author: defaultAuthor(),
   }
 }
+
 export type Match = { id: string; reason: string }
 export type Snapshot = {
   world: World
@@ -53,21 +94,32 @@ export type Snapshot = {
   preview: Match[]
   warning: string
 }
+export type BulkPatch = {
+  enabled?: boolean
+  inGeneration?: boolean
+  pinned?: boolean
+}
 export type Action =
   | { type: 'save'; id?: string; entry: Draft }
   | { type: 'delete'; id: string }
   | { type: 'preferences'; prefs: Preferences }
+  | { type: 'worldMeta'; tone: string; customPreset: string }
   | { type: 'dismiss'; key: string }
   | { type: 'generate'; brief: Brief }
+  | { type: 'reroll'; id: string }
+  | { type: 'restore'; entry: Entry }
+  | { type: 'bulk'; ids: string[]; patch: BulkPatch }
   | { type: 'undo'; batch: string }
   | { type: 'import'; entries: Draft[] }
+  | { type: 'exportBook'; name: string; includeDisabled: boolean }
 export type Command =
   | { type: 'load' }
   | { type: 'models'; connection: string }
   | (Action & { revision: number })
 export type Request = { request: string; chat: string; command: Command }
 export type Model = { id: string; label: string }
-export type Result = { snapshot: Snapshot } | { models: Model[] }
+export type BookResult = { id: string; name: string; count: number }
+export type Result = { snapshot: Snapshot; previous?: Entry } | { models: Model[] } | { book: BookResult }
 export type Reply = { request: string; chat: string } & (Result | { error: string })
 
 export function check(ok: unknown, message: string): asserts ok {
@@ -80,8 +132,11 @@ function field(input: unknown, max: number, label: string, optional = false): st
   )
   return input.trim()
 }
-function numberIn(value: number, min: number, max: number) {
-  check(Number.isInteger(value) && value >= min && value <= max, `Choose a number from ${min} to ${max}.`)
+function numberIn(value: number, min: number, max: number, label = 'Value') {
+  check(
+    Number.isInteger(value) && value >= min && value <= max,
+    `${label} must be an integer from ${min} to ${max}.`,
+  )
   return value
 }
 function flag(value: boolean): boolean {
@@ -92,33 +147,53 @@ export function preferences(p: Preferences): Preferences {
   return {
     inject: flag(p.inject),
     suggest: flag(p.suggest),
-    lookback: numberIn(p.lookback, 1, 12),
-    matches: numberIn(p.matches, 1, 20),
+    lookback: numberIn(p.lookback, 1, 12, 'Recent turns'),
+    matches: numberIn(p.matches, 1, 20, 'Scene match limit'),
+  }
+}
+export function readAuthor(input: Partial<Author> | undefined, requireConnection = false): Author {
+  const base = defaultAuthor()
+  const a = { ...base, ...(input ?? {}) }
+  check(Object.hasOwn(freedom, a.freedom), 'Choose a valid creative scope.')
+  check(reasoningModes.includes(a.reasoning), 'Choose a valid thinking level.')
+  const maxTokens = a.maxTokens === 0 ? 0 : numberIn(a.maxTokens, 256, 65536, 'Max output tokens')
+  return {
+    connection: field(a.connection, 200, 'Connection', !requireConnection),
+    model: field(a.model, 300, 'Model ID', true),
+    freedom: a.freedom,
+    recent: flag(a.recent),
+    character: flag(a.character),
+    reasoning: a.reasoning,
+    includeLore: flag(a.includeLore),
+    newInGeneration: flag(a.newInGeneration),
+    maxTokens,
+    contextTurns: numberIn(a.contextTurns, 1, 40, 'Recent turns limit'),
+    turnChars: numberIn(a.turnChars, 200, 6000, 'Characters per turn'),
+    loreBudget: numberIn(a.loreBudget, 0, 64000, 'Existing lore budget'),
+    cardChars: numberIn(a.cardChars, 500, 16000, 'Character card budget'),
   }
 }
 export function readBrief(b: Brief): Brief {
-  check(
-    b && Object.hasOwn(moments, b.moment) && Object.hasOwn(freedom, b.freedom),
-    'Choose a story moment and creative scope.',
-  )
+  check(b && Object.hasOwn(moments, b.moment), 'Choose a story moment.')
   check(
     Array.isArray(b.categories) && b.categories.length && b.categories.every((c) => categories.includes(c)),
     'Choose at least one category.',
   )
+  const author = readAuthor(b, true)
   return {
-    connection: field(b.connection, 200, 'Connection'),
-    model: field(b.model, 300, 'Model ID', true),
+    ...author,
     moment: b.moment,
-    elapsed: b.moment === 'skip' ? field(b.elapsed, 160, 'Time elapsed', true) : '',
-    freedom: b.freedom,
-    recent: flag(b.recent),
-    character: flag(b.character),
+    elapsed: b.moment === 'skip' ? field(b.elapsed ?? '', 160, 'Time elapsed', true) : '',
+    era: field(b.era ?? '', 80, 'Era label', true),
     categories: [...new Set(b.categories)],
-    perCategory: numberIn(b.perCategory, 1, 3),
-    focus: field(b.focus, 2400, 'Writing brief', true),
+    perCategory: numberIn(b.perCategory, 1, 3, 'Entries per category'),
+    focus: field(b.focus ?? '', 2400, 'Writing brief', true),
+    seedId: b.seedId ? field(b.seedId, 160, 'Seed entry', true) : undefined,
+    tone: field(b.tone ?? '', 600, 'World tone', true),
+    customPreset: field(b.customPreset ?? '', 8000, 'Custom writing preset', true),
   }
 }
-export function draft(input: Draft): Draft {
+export function draft(input: Partial<Draft> & Lore): Draft {
   check(input && categories.includes(input.category), 'Use history, characters or groups.')
   const words = input.keywords ?? []
   check(Array.isArray(words) && words.length <= 12, 'Use up to 12 keywords.')
@@ -127,25 +202,44 @@ export function draft(input: Draft): Draft {
     title: field(input.title, 120, 'Title'),
     text: field(input.text, 2400, 'Lore'),
     keywords: [...new Set(words.map((word) => field(word, 80, 'Keyword')))],
-    enabled: flag(input.enabled),
-    pinned: flag(input.pinned),
+    enabled: flag(input.enabled ?? true),
+    pinned: flag(input.pinned ?? false),
+    inGeneration: flag(input.inGeneration ?? true),
+    era: field(input.era ?? '', 80, 'Era label', true),
   }
 }
 export function identity(e: Lore) {
   return `${e.category}:${e.title.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')}`
 }
 export function readStored(raw: unknown): World {
-  const w = raw as World
+  const w = raw as Partial<World>
   check(
     w?.version === 1 && Number.isSafeInteger(w.revision) && Array.isArray(w.entries) && w.author,
     'This world is unreadable or from another version. No changes were made.',
   )
-  preferences(w.prefs)
-  for (const entry of w.entries) {
+  const prefs = preferences(w.prefs as Preferences)
+  const author = readAuthor(w.author, false)
+  const entries: Entry[] = w.entries.map((entry) => {
     check(typeof entry?.id === 'string', 'Invalid stored entry.')
-    draft(entry)
+    const normalized = draft(entry)
+    return {
+      ...normalized,
+      id: entry.id,
+      origin: entry.origin === 'generated' || entry.origin === 'imported' ? entry.origin : 'manual',
+      ...(entry.batch ? { batch: entry.batch } : {}),
+    }
+  })
+  return {
+    version: 1,
+    revision: w.revision!,
+    entries,
+    prefs,
+    author,
+    dismissed: typeof w.dismissed === 'string' ? w.dismissed : '',
+    tone: typeof w.tone === 'string' ? field(w.tone, 600, 'World tone', true) : '',
+    customPreset:
+      typeof w.customPreset === 'string' ? field(w.customPreset, 8000, 'Custom writing preset', true) : '',
   }
-  return w
 }
 function extractJsonObject(raw: string): string {
   // Strip any inline thinking blocks some providers emit when auto-parsing is off.
@@ -160,14 +254,25 @@ function extractJsonObject(raw: string): string {
   if (start !== -1 && end > start) return cleaned.slice(start, end + 1)
   return cleaned
 }
-export function parseEntries(content: string, b: Brief, existing: Entry[]): Draft[] {
+export function parseEntries(
+  content: string,
+  b: Pick<Brief, 'categories' | 'perCategory' | 'newInGeneration'>,
+  existing: Entry[],
+  era = '',
+): Draft[] {
   try {
     const json = extractJsonObject(content)
     const rows: unknown = JSON.parse(json)?.entries
     check(Array.isArray(rows) && rows.length === b.perCategory * b.categories.length, 'Wrong entry count.')
     const seen = new Set(existing.map(identity))
     const entries = rows.map((row) => {
-      const e = draft({ ...row, enabled: true, pinned: false })
+      const e = draft({
+        ...(row as Lore),
+        enabled: true,
+        pinned: false,
+        inGeneration: b.newInGeneration,
+        era,
+      })
       check(e.keywords.length > 0, 'Missing keywords.')
       check(!seen.has(identity(e)), 'Repeated title.')
       seen.add(identity(e))
