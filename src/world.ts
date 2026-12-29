@@ -147,13 +147,22 @@ export function readStored(raw: unknown): World {
   }
   return w
 }
+function extractJsonObject(raw: string): string {
+  // Strip any inline thinking blocks some providers emit when auto-parsing is off.
+  const cleaned = raw
+    .replace(/<(?:think|thought|thinking)>[\s\S]*?<\/(?:think|thought|thinking)>/gi, '')
+    .trim()
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)
+  if (fenced?.[1]) return fenced[1].trim()
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) return cleaned
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start !== -1 && end > start) return cleaned.slice(start, end + 1)
+  return cleaned
+}
 export function parseEntries(content: string, b: Brief, existing: Entry[]): Draft[] {
-  // Accept a single markdown fence but not prose or a partial/truncated object.
   try {
-    const json = content
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/, '')
+    const json = extractJsonObject(content)
     const rows: unknown = JSON.parse(json)?.entries
     check(Array.isArray(rows) && rows.length === b.perCategory * b.categories.length, 'Wrong entry count.')
     const seen = new Set(existing.map(identity))

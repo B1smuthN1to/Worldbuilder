@@ -5,7 +5,7 @@ import { Library, type Filter, type Page } from './library'
 import { Icon } from './icons'
 import { Generator, type Connection } from './generator'
 import { Editor } from './editor'
-import { Settings } from './settings'
+import { Settings, type ThemeMode } from './settings'
 
 type Props = {
   chat: string | null
@@ -14,9 +14,22 @@ type Props = {
   connections: () => Promise<Connection[]>
   cancel: (chat: string) => void
   indicate: (s: Snapshot['suggestion']) => void
+  theme: ThemeMode
+  resolvedTheme: 'light' | 'dark'
+  setTheme: (next: ThemeMode) => void
 }
 type Notice = { message: string; batch?: string }
-export function App({ chat, sequence, send, connections, cancel, indicate }: Props) {
+export function App({
+  chat,
+  sequence,
+  send,
+  connections,
+  cancel,
+  indicate,
+  theme,
+  resolvedTheme,
+  setTheme,
+}: Props) {
   const [data, setData] = useState<Snapshot>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState<Notice>()
@@ -113,14 +126,21 @@ export function App({ chat, sequence, send, connections, cancel, indicate }: Pro
         <header class="hero">
           <div class="row">
             <h1 class="grow">Worldbuilder</h1>
-            {data && (
+            <div class="hero-controls">
               <IconButton
-                name="tune"
-                title="Prompt and settings"
-                disabled={busy}
-                click={() => open('settings')}
+                name={resolvedTheme === 'dark' ? 'sun' : 'moon'}
+                title={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                click={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
               />
-            )}
+              {data && (
+                <IconButton
+                  name="tune"
+                  title="Prompt and settings"
+                  disabled={busy}
+                  click={() => open('settings')}
+                />
+              )}
+            </div>
           </div>
           {data && (
             <span class="chat" title={data.name}>
@@ -192,7 +212,7 @@ export function App({ chat, sequence, send, connections, cancel, indicate }: Pro
             remove={() => editing && run({ type: 'delete', id: editing.id })}
           />
         ) : page === 'settings' ? (
-          <Settings {...{ data, run, busy }} />
+          <Settings {...{ data, run, busy, theme, setTheme }} />
         ) : (
           <Generator
             {...{ data, busy, connections }}

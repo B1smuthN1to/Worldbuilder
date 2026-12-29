@@ -42,7 +42,14 @@ function fixture() {
   const db = new Map<string, World>()
   const replies = new Map<string, Reply>()
   const calls: any[] = []
-  const state = { unreadable: false, chatReads: 0, canReadChat: true, raw: async () => payload }
+  const state: {
+    unreadable: boolean
+    chatReads: number
+    canReadChat: boolean
+    reasoningEffort?: string
+    raw: (input?: any) => Promise<any>
+    rawStream?: (input?: any) => AsyncGenerator<any, void, unknown>
+  } = { unreadable: false, chatReads: 0, canReadChat: true, raw: async () => payload }
   const api = {
     host: { capabilities: { 'uuid-v1': 1 } },
     uuid: { v7: async () => `id-${++serial}` },
@@ -75,13 +82,35 @@ function fixture() {
     },
     connections: {
       get: async (id: string, userId: string) =>
-        id === 'saved' && userId === 'user' ? { id, provider: 'sample', model: 'default' } : null,
+        id === 'saved' && userId === 'user'
+          ? {
+              id,
+              provider: 'sample',
+              model: 'default',
+              ...(state.reasoningEffort
+                ? {
+                    reasoning_bindings: {
+                      settings: { apiReasoning: true, reasoningEffort: state.reasoningEffort },
+                    },
+                  }
+                : {}),
+            }
+          : null,
     },
     generate: {
       raw: async (i: unknown) => {
         calls.push(i)
-        return state.raw()
+        return state.raw(i)
       },
+      ...(true
+        ? {
+            rawStream(i: unknown) {
+              if (!state.rawStream) throw new Error('rawStream not mocked')
+              calls.push({ ...(i as object), __stream: true })
+              return state.rawStream(i)
+            },
+          }
+        : {}),
     },
     onFrontendMessage: (cb: typeof send) => {
       send = cb
@@ -186,4 +215,57 @@ test('import is validated, duplicate titles are skipped and invalid rows roll ba
   const imported = await f.request({ type: 'import', entries: [other, note], revision: 1 })
   if (!('snapshot' in imported)) throw new Error('Expected import')
   expect(imported.snapshot.world.entries.map((e) => e.origin)).toEqual(['imported', 'manual'])
+})
+
+test('gives reasoning models generous max_tokens and recovers automatically when reasoning empties content', async () => {
+  const f = fixture()
+  f.state.reasoningEffort = 'high'
+  let attempt = 0
+  f.state.raw = async () => {
+    attempt++
+    if (attempt === 1) return { content: '', reasoning: 'Thinking deeply...', finish_reason: 'length' }
+    return payload
+  }
+  const res = await f.request(generate)
+  expect('snapshot' in res).toBe(true)
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[0].parameters.max_tokens).toBeGreaterThanOrEqual(20480)
+  expect(f.calls[1].reasoning).toEqual({ source: 'off' })
+})
+
+test('falls back to rawStream when non-streaming returns empty content without reasoning or block', async () => {
+  const f = fixture()
+  f.state.raw = async () => ({ content: '', finish_reason: 'stop' })
+  f.state.rawStream = async function* () {
+    yield { type: 'token', token: payload.content.slice(0, 12) }
+    yield { type: 'token', token: payload.content.slice(12) }
+    yield { type: 'done', finish_reason: 'stop' }
+  }
+  const res = await f.request(generate)
+  expect('snapshot' in res).toBe(true)
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[1].__stream).toBe(true)
+  expect(f.calls[1].reasoning).toEqual({ source: 'off' })
+})
+
+test('reports clear diagnostics without retrying when the provider filters or refuses a request', async () => {
+  const f = fixture()
+  f.state.raw = async () => ({
+    content: '',
+    finish_reason: 'SAFETY',
+    stop_details: { type: 'blocked_prompt', category: 'SAFETY', explanation: 'Blocked by filter' },
+  })
+  const res = await f.request(generate)
+  expect(f.calls).toHaveLength(1)
+  expect('error' in res && res.error).toMatch(/filtered or refused/i)
+  expect('error' in res && res.error).toMatch(/Blocked by filter/)
+})
+
+test('reports reasoning budget exhaustion clearly if retry still yields empty content', async () => {
+  const f = fixture()
+  f.state.raw = async () => ({ content: '', reasoning: 'Still thinking...', finish_reason: 'MAX_TOKENS' })
+  const res = await f.request(generate)
+  expect(f.calls).toHaveLength(2)
+  expect('error' in res && res.error).toMatch(/token budget on reasoning/i)
+  expect('error' in res && res.error).toMatch(/MAX_TOKENS/)
 })

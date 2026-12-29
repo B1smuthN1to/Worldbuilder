@@ -2,11 +2,52 @@ import { h, render } from 'preact'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { App } from './ui/app'
 import { emblem } from './ui/icons'
+import type { ThemeMode } from './ui/settings'
 import styles from './ui/style.css' with { type: 'text' }
 import valley from './ui/valley.svg' with { type: 'text' }
+import valleyDark from './ui/valley-dark.svg' with { type: 'text' }
 import type { Command, Reply, Result, Snapshot } from './world'
 
 declare const __WB_FONTS__: string
+const THEME_KEY = 'worldbuilder:theme'
+
+function readSavedTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_KEY)
+    if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved
+  } catch {
+    /* Storage may be unavailable in restricted contexts. */
+  }
+  return 'auto'
+}
+
+function saveTheme(mode: ThemeMode) {
+  try {
+    localStorage.setItem(THEME_KEY, mode)
+  } catch {
+    /* Ignore storage errors. */
+  }
+}
+
+function detectHostDark(): boolean {
+  const html = document.documentElement
+  const body = document.body
+  const attr = (
+    html.getAttribute('data-theme') ||
+    html.getAttribute('data-color-scheme') ||
+    body?.getAttribute('data-theme') ||
+    ''
+  ).toLowerCase()
+  if (attr.includes('dark') || html.classList.contains('dark') || body?.classList.contains('dark')) {
+    return true
+  }
+  if (attr.includes('light') || html.classList.contains('light')) return false
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
+  }
+  return false
+}
+
 export function setup(ctx: SpindleFrontendContext) {
   const tab = ctx.ui.registerDrawerTab({
     id: 'world',
@@ -24,7 +65,10 @@ export function setup(ctx: SpindleFrontendContext) {
   host.append(fonts)
   const root = host.attachShadow({ mode: 'open' })
   const css = document.createElement('style')
-  css.textContent = `${styles}\n.hero{background-image:url("data:image/svg+xml,${encodeURIComponent(valley)}")}`
+  css.textContent =
+    `${styles}\n` +
+    `.hero{background-image:url("data:image/svg+xml,${encodeURIComponent(valley)}")}\n` +
+    `:host([data-theme='dark']) .hero{background-image:url("data:image/svg+xml,${encodeURIComponent(valleyDark)}")}`
   const mount = document.createElement('div')
   mount.className = 'mount'
   root.append(css, mount)
@@ -96,9 +140,44 @@ export function setup(ctx: SpindleFrontendContext) {
       s?.kind === 'skip' ? 'Explore a time skip' : s ? 'Build an opening history' : 'Open Worldbuilder',
     )
   }
+  let theme: ThemeMode = readSavedTheme()
+  let resolvedTheme: 'light' | 'dark' = theme === 'auto' ? (detectHostDark() ? 'dark' : 'light') : theme
+  host.dataset.theme = resolvedTheme
+
   let chat: string | null = null
   let sequence = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+
+  function draw() {
+    render(
+      h(App, {
+        key: chat || 'none',
+        chat,
+        sequence,
+        send,
+        connections,
+        cancel,
+        indicate,
+        theme,
+        resolvedTheme,
+        setTheme,
+      }),
+      mount,
+    )
+  }
+
+  function applyTheme(next: ThemeMode) {
+    theme = next
+    resolvedTheme = theme === 'auto' ? (detectHostDark() ? 'dark' : 'light') : theme
+    host.dataset.theme = resolvedTheme
+    draw()
+  }
+
+  function setTheme(next: ThemeMode) {
+    saveTheme(next)
+    applyTheme(next)
+  }
+
   function sync() {
     const next = ctx.getActiveChat().chatId
     if (chat !== next) {
@@ -107,15 +186,28 @@ export function setup(ctx: SpindleFrontendContext) {
       indicate(null)
     }
     action.setEnabled(!!chat)
-    render(
-      h(App, { key: chat || 'none', chat, sequence: ++sequence, send, connections, cancel, indicate }),
-      mount,
-    )
+    sequence++
+    draw()
   }
   function refresh() {
     clearTimeout(timer)
     timer = setTimeout(sync, 180)
   }
+
+  const media =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null
+  const onThemeChange = () => {
+    if (theme === 'auto') applyTheme('auto')
+  }
+  media?.addEventListener?.('change', onThemeChange)
+  const observer = typeof MutationObserver !== 'undefined' ? new MutationObserver(onThemeChange) : null
+  observer?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class', 'data-theme', 'data-color-scheme'],
+  })
+
   const cleanups = [
     unsubscribe,
     action.onClick(() => tab.activate()),
@@ -129,6 +221,8 @@ export function setup(ctx: SpindleFrontendContext) {
       'MESSAGE_DELETED',
       'GENERATION_ENDED',
     ].map((event) => ctx.events.on(event, refresh)),
+    () => media?.removeEventListener?.('change', onThemeChange),
+    () => observer?.disconnect(),
   ]
   sync()
   return () => {

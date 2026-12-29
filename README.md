@@ -16,6 +16,8 @@ You can leave plenty of room for discovery. When a familiar name comes up, World
 
 ![Worldbuilder’s illustrated lore library, time-skip generator, and prompt preview](docs/worldbuilder.png)
 
+![Worldbuilder in dark mode — moonlit Amber Vale library, generator, and appearance settings](docs/worldbuilder-dark.png)
+
 ## Install in Lumiverse
 
 1. Go to **Extensions → Add Extension → Install from Source** and paste this URL:
@@ -34,7 +36,7 @@ Use a current Lumiverse build with Spindle frontend/backend UUIDs, user storage,
 
 As the server owner or admin, [download the repository ZIP](https://github.com/B1smuthN1to/Worldbuilder/archive/refs/heads/main.zip) and extract it. Copy `spindle.json`, `dist/`, and `licenses/` from the extracted folder into `{DATA_DIR}/extensions/worldbuilder/`. The compiled bundles are included; no build is needed.
 
-Alternatively, if you already have the packaged `Worldbuilder-1.0.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
+Alternatively, if you already have the packaged `Worldbuilder-1.1.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
 
 </details>
 
@@ -44,8 +46,9 @@ Alternatively, if you already have the packaged `Worldbuilder-1.0.0.zip`, extrac
 - **Generate lore:** Pick a saved connection. Leave the override blank for its saved model, choose **Browse models** for the provider's list, or type a model ID. Browsing contacts the provider for a list, not a generation. The choice is remembered in this chat after a successful generation; neither the saved profile nor the normal chat model is modified.
 - **Story moment:** Select Opening, Ongoing scene, or Time skip. For a skip, give the elapsed time and any boundaries. Example: *Six months passed while the bridge was closed. Show how each bank adapted without deciding where my character went.* Choose creative freedom and 1–3 entries per selected category. The default is one of each, expanding existing threads first.
 - **Suggestions:** A drawer badge, Extras label, and dismissible card offer an opening when the world is empty and there are at most two visible turns, or a time skip when recent text contains a cue such as “three months later.” Detection is a local English-language heuristic over the last three visible turns. It can miss subtle transitions or flag quoted text. Choose any mode manually, or switch offers off in settings. The model only runs when you press **Generate N entries**.
-- **Results:** Valid batches are saved immediately as enabled, unpinned entries. They become eligible for the next matching reply. Use **Undo batch** immediately, or edit, pin, disable, or delete individual records later. An invalid count, duplicate title in a category, or malformed reply rejects the entire batch. Try a smaller batch or a different model. **Stop** requests cancellation, not a refund of any provider charges.
+- **Results:** Valid batches are saved immediately as enabled, unpinned entries. They become eligible for the next matching reply. Use **Undo batch** immediately, or edit, pin, disable, or delete individual records later. Thinking and reasoning models receive expanded output-token headroom; if a model exhausts its budget on thinking or returns an empty non-streaming reply, Worldbuilder automatically retries once with reasoning turned off (or via streaming) before reporting the provider stop reason. An invalid count, duplicate title in a category, or malformed reply rejects the entire batch. Try a smaller batch or a different model. **Stop** requests cancellation, not a refund of any provider charges.
 - **Preview:** See what matches, why, and the proposed prompt text. Adjust recent turns and number of matches, or pause injection for this chat. Check Lumiverse's **Prompt Breakdown → Worldbuilder · Living history** for the actual inserted block; a preset may filter or transform messages before matching.
+- **Appearance (Light / Dark / Auto):** Use the sun/moon button in the header for a quick switch, or choose **Auto**, **Light**, or **Dark** under **Prompt & settings**. Auto follows your Lumiverse or system theme and persists across chats.
 - **Export / Import:** Save a JSON copy of this chat's entries, including switches, pins and keywords. A confirmed import merges into the current world, skipping duplicate titles in the same category. The file contains lore, not connection settings, card data or a chat transcript. Review imported lore before using it.
 
 ## How lore enters a story

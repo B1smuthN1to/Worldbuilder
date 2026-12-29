@@ -131,9 +131,22 @@ function readStored(raw) {
   }
   return w;
 }
+function extractJsonObject(raw) {
+  const cleaned = raw.replace(/<(?:think|thought|thinking)>[\s\S]*?<\/(?:think|thought|thinking)>/gi, "").trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenced?.[1])
+    return fenced[1].trim();
+  if (cleaned.startsWith("{") && cleaned.endsWith("}"))
+    return cleaned;
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start !== -1 && end > start)
+    return cleaned.slice(start, end + 1);
+  return cleaned;
+}
 function parseEntries(content, b, existing) {
   try {
-    const json = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    const json = extractJsonObject(content);
     const rows = JSON.parse(json)?.entries;
     check(Array.isArray(rows) && rows.length === b.perCategory * b.categories.length, "Wrong entry count.");
     const seen = new Set(existing.map(identity));
@@ -269,6 +282,97 @@ ${output}` },
 var validId = (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
 var worldFile = (id) => `worlds/${id}.json`;
 var conflict = "This world has changed. Reload it before trying again.";
+var blockedFinish = /safety|content_filter|prohibited|recitation|refusal|block/i;
+var lengthFinish = /length|max_tokens/i;
+function outputBudget(totalEntries, connection) {
+  const base = 2048 + totalEntries * 600;
+  const bound = connection.reasoning_bindings?.settings;
+  const effort = bound?.apiReasoning ? bound.reasoningEffort : undefined;
+  const floor = effort === "max" ? 40960 : effort === "high" ? 20480 : effort === "medium" ? 12288 : 8192;
+  return Math.max(floor, base);
+}
+function stopReason(out) {
+  const detail = out?.stop_details?.explanation || out?.stop_details?.category;
+  return detail || out?.finish_reason || "";
+}
+function isBlocked(out) {
+  const kind = out?.stop_details?.type;
+  return kind === "blocked_prompt" || kind === "refusal" || blockedFinish.test(out?.finish_reason || "") || blockedFinish.test(out?.stop_details?.category || "");
+}
+async function collectRawStream(api, input, signal) {
+  let content = "";
+  let reasoning = "";
+  let finish_reason;
+  let stop_details;
+  for await (const chunk of api.generate.rawStream(input)) {
+    signal.throwIfAborted();
+    if (chunk.type === "token" && typeof chunk.token === "string")
+      content += chunk.token;
+    else if (chunk.type === "reasoning" && typeof chunk.token === "string")
+      reasoning += chunk.token;
+    else if (chunk.type === "done") {
+      const done = chunk;
+      if (!content && typeof done.content === "string")
+        content = done.content;
+      if (!reasoning && typeof done.reasoning === "string")
+        reasoning = done.reasoning;
+      finish_reason = done.finish_reason ?? finish_reason;
+      stop_details = done.stop_details ?? stop_details;
+    }
+  }
+  return {
+    content,
+    ...reasoning ? { reasoning } : {},
+    ...finish_reason ? { finish_reason } : {},
+    ...stop_details ? { stop_details } : {}
+  };
+}
+async function generateWithFallback(api, baseInput, totalEntries, signal) {
+  signal.throwIfAborted();
+  const first = await api.generate.raw(baseInput);
+  signal.throwIfAborted();
+  if (typeof first?.content === "string" && first.content.trim())
+    return first.content;
+  if (isBlocked(first)) {
+    const reason = stopReason(first);
+    throw new Error(`The model filtered or refused this request${reason ? ` (${reason})` : ""}. Try adjusting your brief or choosing another model.`);
+  }
+  const firstFinish = first?.finish_reason || "";
+  const reasoningExhausted = Boolean(first?.reasoning?.trim()) || lengthFinish.test(firstFinish);
+  api.log.warn(`Worldbuilder received empty text on initial generation (finish=${firstFinish || "unknown"}, reasoning=${Boolean(first?.reasoning?.trim())}); retrying with reasoning off.`);
+  const retryInput = {
+    ...baseInput,
+    reasoning: { source: "off" },
+    parameters: {
+      ...baseInput.parameters,
+      max_tokens: Math.max(4096, 2048 + totalEntries * 600)
+    }
+  };
+  let second;
+  if (!reasoningExhausted && typeof api.generate.rawStream === "function") {
+    try {
+      second = await collectRawStream(api, retryInput, signal);
+    } catch (err) {
+      if (signal.aborted)
+        throw err;
+      second = await api.generate.raw(retryInput);
+    }
+  } else {
+    second = await api.generate.raw(retryInput);
+  }
+  signal.throwIfAborted();
+  if (typeof second?.content === "string" && second.content.trim())
+    return second.content;
+  if (isBlocked(second)) {
+    const reason = stopReason(second);
+    throw new Error(`The model filtered or refused this request${reason ? ` (${reason})` : ""}. Try adjusting your brief or choosing another model.`);
+  }
+  const reason = stopReason(second) || stopReason(first);
+  if (reasoningExhausted || Boolean(second?.reasoning?.trim()) || lengthFinish.test(second?.finish_reason || "")) {
+    throw new Error(`The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ""}. Try another model, a smaller batch, or lower reasoning effort on this connection.`);
+  }
+  throw new Error(`The model returned no text${reason ? ` (${reason})` : ""}. Try another model or a smaller batch.`);
+}
 function register(api) {
   const writes = new Map;
   const jobs = new Map;
@@ -398,6 +502,7 @@ function register(api) {
     const model = b.model || connection.model;
     check(model, "Choose or enter a model ID.");
     const card = b.character && info.character_id ? await api.characters.get(info.character_id, userId) : null;
+    const totalEntries = b.categories.length * b.perCategory;
     const input = {
       type: "raw",
       userId,
@@ -406,13 +511,10 @@ function register(api) {
       model,
       messages: generationMessages(w, b, turns, card),
       signal,
-      parameters: { max_tokens: 1000 + b.categories.length * b.perCategory * 400 }
+      parameters: { max_tokens: outputBudget(totalEntries, connection) }
     };
-    signal.throwIfAborted();
-    const result = await api.generate.raw(input);
-    signal.throwIfAborted();
-    check(typeof result?.content === "string" && result.content.trim(), "The model returned no text. Try another model or a smaller batch.");
-    const rows = parseEntries(result.content, b, w.entries);
+    const content = await generateWithFallback(api, input, totalEntries, signal);
+    const rows = parseEntries(content, b, w.entries);
     const batch = await id();
     const added = await Promise.all(rows.map(async (row) => ({ ...row, id: await id(), origin: "generated", batch })));
     return await commit(async (current) => {

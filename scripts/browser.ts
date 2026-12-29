@@ -28,6 +28,33 @@ try {
   await text('A shift in time?').waitFor()
   assert.equal(await page.evaluate(() => (window as any).demo.calls.length), 0)
   await shot('library')
+  await btn('Switch to dark mode').click()
+  assert.equal(await page.locator('#drawer > div').getAttribute('data-theme'), 'dark')
+  await page.waitForTimeout(220)
+  await shot('library-dark')
+  await btn('Generate lore').click()
+  await page.getByLabel('Time elapsed').waitFor()
+  await shot('generate-dark')
+  await btn('Back to world').click()
+  await btn('Prompt and settings').click()
+  await page.getByRole('button', { name: 'Dark', exact: true }).waitFor()
+  assert.equal(
+    await page.getByRole('button', { name: 'Dark', exact: true }).getAttribute('aria-pressed'),
+    'true',
+  )
+  await shot('prompt-dark')
+  await page.getByRole('button', { name: 'Auto', exact: true }).click()
+  await page.evaluate(() => document.documentElement.classList.add('dark'))
+  await page.waitForFunction(
+    () => document.querySelector('#drawer > div')?.getAttribute('data-theme') === 'dark',
+  )
+  await page.evaluate(() => document.documentElement.classList.remove('dark'))
+  await page.getByRole('button', { name: 'Light', exact: true }).click()
+  assert.equal(await page.locator('#drawer > div').getAttribute('data-theme'), 'light')
+  await page.waitForTimeout(220)
+  await btn('Back to world').click()
+  console.log('✓ Dark mode header toggle, settings Appearance selector, and light switch work')
+
   await btn('Generate lore').click()
   await page.getByLabel('Time elapsed').waitFor()
   assert.equal(await page.getByLabel('Time elapsed').inputValue(), 'Three months later')
@@ -141,6 +168,12 @@ try {
   await page.setViewportSize({ width: 320, height: 640 })
   await fit()
   await shot('mobile')
+  await btn('Switch to dark mode').click()
+  await page.waitForTimeout(220)
+  await fit()
+  await shot('mobile-dark')
+  await btn('Switch to light mode').click()
+
   await btn('Add entry').click()
   await fit()
   await shot('editor')

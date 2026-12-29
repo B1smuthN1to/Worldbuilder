@@ -146,3 +146,12 @@ test('discard bad batches entirely and control IDs, pins and enablement locally'
   expect(() => readBrief({ ...brief, perCategory: 100 })).toThrow()
   expect(() => readStored({ ...world, version: 2 })).toThrow()
 })
+
+test('strips inline thinking tags and extracts fenced or embedded JSON without relaxing validation', () => {
+  const encode = (entries: unknown[]) => JSON.stringify({ entries })
+  const withThink = `<think>Weaving Ivy into the harbor lore...</think>\nHere is the JSON:\n\`\`\`json\n${encode([ivy])}\n\`\`\``
+  expect(parseEntries(withThink, brief, [])[0]).toEqual(draft(ivy))
+  const withPreamble = `Sure, here are the entries: ${encode([ivy])} Hope this helps!`
+  expect(parseEntries(withPreamble, brief, [])[0]).toEqual(draft(ivy))
+  expect(() => parseEntries('<think>cut off before closing', brief, [])).toThrow(/Nothing was added/)
+})

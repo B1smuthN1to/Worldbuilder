@@ -1,8 +1,15 @@
 import { useState } from 'preact/hooks'
 import { Row, Stepper } from './common'
-import { Icon } from './icons'
+import { Icon, type IconName } from './icons'
 import { formatLore } from '../recall'
 import { draft, type Action, type Draft, type Snapshot } from '../world'
+
+export type ThemeMode = 'auto' | 'light' | 'dark'
+const themes: Array<{ id: ThemeMode; label: string; icon: IconName }> = [
+  { id: 'auto', label: 'Auto', icon: 'auto' },
+  { id: 'light', label: 'Light', icon: 'sun' },
+  { id: 'dark', label: 'Dark', icon: 'moon' },
+]
 
 function download(entries: Draft[]) {
   const json = JSON.stringify({ version: 1, entries: entries.map(draft) }, null, 2)
@@ -17,10 +24,14 @@ export function Settings({
   data,
   run,
   busy,
+  theme,
+  setTheme,
 }: {
   data: Snapshot
   run: (action: Action) => void
   busy: boolean
+  theme: ThemeMode
+  setTheme: (next: ThemeMode) => void
 }) {
   const { prefs, entries } = data.world
   const [fileError, setError] = useState('')
@@ -41,6 +52,20 @@ export function Settings({
   }
   return (
     <fieldset class="stack" disabled={busy}>
+      <section class="box stack">
+        <h3>Appearance</h3>
+        <div class="options" role="group" aria-label="Color theme">
+          {themes.map((t) => (
+            <button type="button" aria-pressed={theme === t.id} onClick={() => setTheme(t.id)}>
+              <Icon name={t.icon} />
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <p class="hint">
+          Applies to Worldbuilder across all chats. Auto follows your Lumiverse or system theme.
+        </p>
+      </section>
       <section class="box stack">
         <Row
           title="Inject lore into the prompt"
