@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { Categories, IconButton, Row, Stepper } from './common'
 import { Icon } from './icons'
 import { direction, freedom, preset, sparks } from '../preset'
@@ -6,7 +6,9 @@ import { moments, type Moment } from '../moments'
 import {
   categories,
   reasoningModes,
+  type Author,
   type Brief,
+  type Category,
   type Entry,
   type Model,
   type ReasoningMode,
@@ -21,6 +23,7 @@ type Props = {
   busy: boolean
   generate: (b: Brief) => void
   cancel: () => void
+  saveAuthor: (patch: Partial<Author>) => void
   connections: () => Promise<Connection[]>
   models: (connection: string) => Promise<Model[]>
 }
@@ -36,12 +39,19 @@ const examples: Record<Moment, string> = {
   skip: 'The gates have reopened. How did the blockade change the market?',
   capture: 'Focus on the ferryman’s family and the toll rules we just established.',
 }
+const singularCategory: Record<Category, string> = {
+  history: 'history entry',
+  characters: 'character',
+  groups: 'group',
+}
 const reasoningLabels: Record<ReasoningMode, string> = {
-  inherit: 'Inherit',
+  inherit: 'Inherit (connection default)',
   off: 'Off',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
+  xhigh: 'Extra high (xhigh)',
+  max: 'Max',
 }
 const tokenPresets = [
   { value: 0, label: 'Auto' },
@@ -56,7 +66,17 @@ function clampInt(raw: string, fallback: number, min: number, max: number): numb
   return Math.max(min, Math.min(max, n))
 }
 
-export function Generator({ data, seed, clearSeed, connections, models, busy, generate, cancel }: Props) {
+export function Generator({
+  data,
+  seed,
+  clearSeed,
+  connections,
+  models,
+  busy,
+  generate,
+  cancel,
+  saveAuthor,
+}: Props) {
   const [b, set] = useState<Brief>(() => ({
     ...data.world.author,
     moment: seed ? 'scene' : (data.suggestion?.kind ?? (data.world.entries.length ? 'scene' : 'opening')),
@@ -78,6 +98,33 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
   const [modelIssue, setModelIssue] = useState('')
   const [sparkOffset, setSparkOffset] = useState(0)
   const [maxTokensText, setMaxTokensText] = useState(() => String(data.world.author.maxTokens))
+  const [presetDraft, setPresetDraft] = useState(() => data.world.customPreset || preset)
+
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>()
+  const pendingPatch = useRef<Partial<Author>>({})
+  const saveAuthorRef = useRef(saveAuthor)
+  saveAuthorRef.current = saveAuthor
+
+  function flushAuthor() {
+    clearTimeout(saveTimer.current)
+    const merged = pendingPatch.current
+    if (!Object.keys(merged).length) return
+    pendingPatch.current = {}
+    saveAuthorRef.current(merged)
+  }
+
+  function persistAuthor(next: Partial<Author>, debounce = false) {
+    pendingPatch.current = { ...pendingPatch.current, ...next }
+    clearTimeout(saveTimer.current)
+    if (debounce) {
+      saveTimer.current = setTimeout(flushAuthor, 320)
+    } else {
+      flushAuthor()
+    }
+  }
+
+  useEffect(() => () => flushAuthor(), [])
+
   const connection = profiles?.find((p) => p.id === b.connection)
   const includedCount = data.world.entries.filter((e) => e.inGeneration).length
 
@@ -88,7 +135,14 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
       .then((rows) => {
         if (!live) return
         setProfiles(rows)
-        if (!b.connection) patch({ connection: (rows.find((r) => r.active) ?? rows[0])?.id ?? '' })
+        const fallback = (rows.find((r) => r.active) ?? rows[0])?.id ?? ''
+        if (!b.connection && fallback) {
+          patch({ connection: fallback })
+          persistAuthor({ connection: fallback })
+        } else if (b.connection && rows.length && !rows.some((r) => r.id === b.connection) && fallback) {
+          patch({ connection: fallback, model: '' })
+          persistAuthor({ connection: fallback, model: '' })
+        }
         if (!rows.length) setIssue('Save an LLM connection in Lumiverse, then refresh here.')
       })
       .catch(() => {
@@ -98,6 +152,7 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
       live = false
     }
   }, [reload])
+
   useEffect(() => {
     if (!browse || !b.connection) return
     let live = true
@@ -121,7 +176,14 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
   const effective = b.model.trim() || connection?.model
   const momentSparks = sparks[b.moment]
   const visibleSparks = [0, 1, 2].map((i) => momentSparks[(sparkOffset + i) % momentSparks.length])
-  const tokenError = b.maxTokens !== 0 && (b.maxTokens < 256 || b.maxTokens > 65536)
+
+  const trimmedTokens = maxTokensText.trim()
+  const parsedTokens = trimmedTokens === '' ? 0 : Number(trimmedTokens)
+  const tokenError =
+    trimmedTokens !== '' &&
+    (!Number.isInteger(parsedTokens) ||
+      parsedTokens < 0 ||
+      (parsedTokens > 0 && (parsedTokens < 256 || parsedTokens > 65536)))
 
   function applySpark(text: string) {
     patch({ focus: b.focus.trim() ? `${b.focus.trim()}\n${text}` : text })
@@ -129,9 +191,14 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         e.preventDefault()
-        if (connection && effective && total && !tokenError && !busy) generate(b)
+        if (connection && effective && total && !tokenError && !busy) {
+          clearTimeout(saveTimer.current)
+          pendingPatch.current = {}
+          generate({ ...b, maxTokens: parsedTokens })
+        }
       }}
     >
       <fieldset disabled={busy} class="stack">
@@ -140,9 +207,7 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
             <Icon name="link" size={16} />
             <span class="grow">
               <b>Weaving from {seed.title}</b>
-              <span class="hint">
-                New entries will anchor to this {seed.category.slice(0, -1) || 'entry'}.
-              </span>
+              <span class="hint">New entries will anchor to this {singularCategory[seed.category]}.</span>
             </span>
             <IconButton
               name="close"
@@ -178,8 +243,10 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
               required
               value={connection?.id ?? ''}
               onChange={(e) => {
+                const nextConn = e.currentTarget.value
                 setBrowse(false)
-                patch({ connection: e.currentTarget.value, model: '' })
+                patch({ connection: nextConn, model: '' })
+                persistAuthor({ connection: nextConn, model: '' })
               }}
             >
               {!connection && (
@@ -213,7 +280,11 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     <select
                       aria-label="Available models"
                       value={choices?.some((m) => m.id === b.model) ? b.model : ''}
-                      onChange={(e) => patch({ model: e.currentTarget.value })}
+                      onChange={(e) => {
+                        const nextModel = e.currentTarget.value
+                        patch({ model: nextModel })
+                        persistAuthor({ model: nextModel })
+                      }}
                     >
                       <option value="">{choices ? 'Use saved model' : 'Loading models…'}</option>
                       {choices?.map((m) => (
@@ -227,10 +298,22 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     value={b.model}
                     placeholder={connection.model || 'Enter a model ID'}
                     maxLength={300}
-                    onInput={(e) => patch({ model: e.currentTarget.value })}
+                    onInput={(e) => {
+                      const nextModel = e.currentTarget.value
+                      patch({ model: nextModel })
+                      persistAuthor({ model: nextModel }, true)
+                    }}
+                    onBlur={flushAuthor}
                   />
                   {b.model && (
-                    <IconButton name="close" title="Use saved model" click={() => patch({ model: '' })} />
+                    <IconButton
+                      name="close"
+                      title="Use saved model"
+                      click={() => {
+                        patch({ model: '' })
+                        persistAuthor({ model: '' })
+                      }}
+                    />
                   )}
                 </div>
                 <p class="hint">
@@ -238,21 +321,24 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                 </p>
               </div>
               <div>
-                <label>Thinking effort</label>
-                <div class="pills" role="group" aria-label="Thinking effort">
-                  {reasoningModes.map((mode) => (
-                    <button
-                      type="button"
-                      class="pill"
-                      aria-pressed={b.reasoning === mode}
-                      onClick={() => patch({ reasoning: mode })}
-                    >
-                      {reasoningLabels[mode]}
-                    </button>
-                  ))}
-                </div>
+                <label>
+                  Thinking effort
+                  <select
+                    value={b.reasoning}
+                    onChange={(e) => {
+                      const nextReasoning = e.currentTarget.value as ReasoningMode
+                      patch({ reasoning: nextReasoning })
+                      persistAuthor({ reasoning: nextReasoning })
+                    }}
+                  >
+                    {reasoningModes.map((mode) => (
+                      <option value={mode}>{reasoningLabels[mode]}</option>
+                    ))}
+                  </select>
+                </label>
                 <p class="hint">
-                  Inherit uses your Lumiverse connection setting. Set Off for faster, direct JSON output.
+                  Inherit uses your Lumiverse connection setting. Choose Off for faster JSON, or up to xhigh /
+                  max for deeper contemplation.
                 </p>
               </div>
             </>
@@ -330,7 +416,11 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
               Creative freedom
               <select
                 value={b.freedom}
-                onChange={(e) => patch({ freedom: e.currentTarget.value as Brief['freedom'] })}
+                onChange={(e) => {
+                  const val = e.currentTarget.value as Brief['freedom']
+                  patch({ freedom: val })
+                  persistAuthor({ freedom: val }, true)
+                }}
               >
                 <option value="close">Stay close to canon</option>
                 <option value="balanced">Expand existing threads</option>
@@ -371,7 +461,10 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
             title="Include new entries in future generation"
             description="Turn off to keep newly generated facts out of future lore-generation context"
             checked={b.newInGeneration}
-            change={(newInGeneration) => patch({ newInGeneration })}
+            change={(newInGeneration) => {
+              patch({ newInGeneration })
+              persistAuthor({ newInGeneration }, true)
+            }}
           />
           {!total && <p class="warning">Select at least one category.</p>}
         </section>
@@ -386,32 +479,52 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                 : 'Send saved entries marked for generation'
             }
             checked={b.includeLore}
-            change={(includeLore) => patch({ includeLore })}
+            change={(includeLore) => {
+              patch({ includeLore })
+              persistAuthor({ includeLore }, true)
+            }}
           />
           <Row
             title="Recent chat"
             description={`Up to ${b.contextTurns} visible turns (${b.turnChars} chars each)`}
             checked={b.recent}
-            change={(recent) => patch({ recent })}
+            change={(recent) => {
+              patch({ recent })
+              persistAuthor({ recent }, true)
+            }}
           />
           <Row
             title="Main character card"
             description={`Name, description, personality and scenario (up to ${b.cardChars} chars)`}
             checked={b.character}
-            change={(character) => patch({ character })}
+            change={(character) => {
+              patch({ character })
+              persistAuthor({ character }, true)
+            }}
           />
           <Row
             title="Card greeting, examples & tags"
             description={`First & alternate greetings, example dialogue, creator notes and tags (up to ${b.cardExtrasChars} chars)`}
             checked={b.cardExtras}
-            change={(cardExtras) => patch({ cardExtras })}
+            change={(cardExtras) => {
+              patch({ cardExtras })
+              persistAuthor({ cardExtras }, true)
+            }}
           />
           <Row
             title="Lumiverse World Books"
             description={`Character-attached and globally active lorebooks (up to ${b.worldBookBudget} chars)`}
             checked={b.worldBooks}
-            change={(worldBooks) => patch({ worldBooks })}
+            change={(worldBooks) => {
+              patch({ worldBooks })
+              persistAuthor({ worldBooks }, true)
+            }}
           />
+          {tokenError && (
+            <p class="warning" role="alert">
+              Max output tokens must be 0 (Auto) or an integer from 256 to 65,536.
+            </p>
+          )}
           <details>
             <summary>Token &amp; context limits</summary>
             <div class="stack limits-body">
@@ -422,10 +535,11 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     <button
                       type="button"
                       class="pill"
-                      aria-pressed={b.maxTokens === opt.value}
+                      aria-pressed={!tokenError && b.maxTokens === opt.value}
                       onClick={() => {
                         setMaxTokensText(String(opt.value))
                         patch({ maxTokens: opt.value })
+                        persistAuthor({ maxTokens: opt.value }, true)
                       }}
                     >
                       {opt.label}
@@ -437,26 +551,30 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                   type="number"
                   min={0}
                   max={65536}
-                  step={256}
+                  step={1}
                   value={maxTokensText}
                   onInput={(e) => {
                     const raw = e.currentTarget.value
                     setMaxTokensText(raw)
                     if (raw.trim() === '') {
                       patch({ maxTokens: 0 })
+                      persistAuthor({ maxTokens: 0 }, true)
                       return
                     }
-                    const n = Number.parseInt(raw, 10)
-                    if (!Number.isNaN(n)) patch({ maxTokens: Math.max(0, Math.min(65536, n)) })
+                    const n = Number(raw.trim())
+                    if (Number.isInteger(n) && (n === 0 || (n >= 256 && n <= 65536))) {
+                      patch({ maxTokens: n })
+                      persistAuthor({ maxTokens: n }, true)
+                    }
                   }}
                   onBlur={() => {
                     if (maxTokensText.trim() === '') setMaxTokensText('0')
                   }}
                 />
                 <p class="hint">
-                  0 = Auto (8,192+ with reasoning headroom). Custom values accept 256–65,536.
+                  0 = Auto (8,192+ with reasoning headroom). Custom values accept any integer from 256 to
+                  65,536.
                 </p>
-                {tokenError && <p class="warning">Use 0 for Auto, or between 256 and 65,536 tokens.</p>}
               </div>
               <div class="limits-grid">
                 <label>
@@ -465,10 +583,13 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     type="number"
                     min={1}
                     max={40}
+                    step={1}
                     value={b.contextTurns}
-                    onChange={(e) =>
-                      patch({ contextTurns: clampInt(e.currentTarget.value, b.contextTurns, 1, 40) })
-                    }
+                    onChange={(e) => {
+                      const next = clampInt(e.currentTarget.value, b.contextTurns, 1, 40)
+                      patch({ contextTurns: next })
+                      persistAuthor({ contextTurns: next }, true)
+                    }}
                   />
                 </label>
                 <label>
@@ -477,11 +598,13 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     type="number"
                     min={200}
                     max={6000}
-                    step={100}
+                    step={1}
                     value={b.turnChars}
-                    onChange={(e) =>
-                      patch({ turnChars: clampInt(e.currentTarget.value, b.turnChars, 200, 6000) })
-                    }
+                    onChange={(e) => {
+                      const next = clampInt(e.currentTarget.value, b.turnChars, 200, 6000)
+                      patch({ turnChars: next })
+                      persistAuthor({ turnChars: next }, true)
+                    }}
                   />
                 </label>
                 <label>
@@ -490,11 +613,13 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     type="number"
                     min={0}
                     max={64000}
-                    step={1000}
+                    step={1}
                     value={b.loreBudget}
-                    onChange={(e) =>
-                      patch({ loreBudget: clampInt(e.currentTarget.value, b.loreBudget, 0, 64000) })
-                    }
+                    onChange={(e) => {
+                      const next = clampInt(e.currentTarget.value, b.loreBudget, 0, 64000)
+                      patch({ loreBudget: next })
+                      persistAuthor({ loreBudget: next }, true)
+                    }}
                   />
                 </label>
                 <label>
@@ -503,11 +628,13 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     type="number"
                     min={500}
                     max={16000}
-                    step={500}
+                    step={1}
                     value={b.cardChars}
-                    onChange={(e) =>
-                      patch({ cardChars: clampInt(e.currentTarget.value, b.cardChars, 500, 16000) })
-                    }
+                    onChange={(e) => {
+                      const next = clampInt(e.currentTarget.value, b.cardChars, 500, 16000)
+                      patch({ cardChars: next })
+                      persistAuthor({ cardChars: next }, true)
+                    }}
                   />
                 </label>
                 <label>
@@ -516,13 +643,13 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     type="number"
                     min={500}
                     max={16000}
-                    step={500}
+                    step={1}
                     value={b.cardExtrasChars}
-                    onChange={(e) =>
-                      patch({
-                        cardExtrasChars: clampInt(e.currentTarget.value, b.cardExtrasChars, 500, 16000),
-                      })
-                    }
+                    onChange={(e) => {
+                      const next = clampInt(e.currentTarget.value, b.cardExtrasChars, 500, 16000)
+                      patch({ cardExtrasChars: next })
+                      persistAuthor({ cardExtrasChars: next }, true)
+                    }}
                   />
                 </label>
                 <label>
@@ -531,11 +658,13 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     type="number"
                     min={0}
                     max={64000}
-                    step={1000}
+                    step={1}
                     value={b.worldBookBudget}
-                    onChange={(e) =>
-                      patch({ worldBookBudget: clampInt(e.currentTarget.value, b.worldBookBudget, 0, 64000) })
-                    }
+                    onChange={(e) => {
+                      const next = clampInt(e.currentTarget.value, b.worldBookBudget, 0, 64000)
+                      patch({ worldBookBudget: next })
+                      persistAuthor({ worldBookBudget: next }, true)
+                    }}
                   />
                 </label>
               </div>
@@ -548,9 +677,10 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                 aria-label="Custom writing preset"
                 rows={7}
                 maxLength={8000}
-                value={b.customPreset || preset}
+                value={presetDraft}
                 onInput={(e) => {
                   const val = e.currentTarget.value
+                  setPresetDraft(val)
                   patch({ customPreset: val.trim() === preset.trim() ? '' : val })
                 }}
               />
@@ -560,8 +690,15 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
                     ? 'Using custom preset for this chat.'
                     : 'Using built-in living-history preset.'}
                 </span>
-                {b.customPreset.trim() && (
-                  <button type="button" class="link" onClick={() => patch({ customPreset: '' })}>
+                {presetDraft.trim() !== preset.trim() && (
+                  <button
+                    type="button"
+                    class="link"
+                    onClick={() => {
+                      setPresetDraft(preset)
+                      patch({ customPreset: '' })
+                    }}
+                  >
                     Reset to default
                   </button>
                 )}
@@ -589,7 +726,7 @@ export function Generator({ data, seed, clearSeed, connections, models, busy, ge
           <>
             <p class="hint">
               {effective ? `${effective} · ` : ''}
-              {b.maxTokens > 0 ? `${b.maxTokens.toLocaleString()} max tok · ` : ''}
+              {!tokenError && parsedTokens > 0 ? `${parsedTokens.toLocaleString()} max tok · ` : ''}
               New entries enter chat immediately.
             </p>
             <button class="primary full" disabled={!connection || !effective || !total || tokenError}>

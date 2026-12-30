@@ -62,7 +62,7 @@ var freedom = {
 // src/world.ts
 var categories = ["history", "characters", "groups"];
 var names = { history: "History", characters: "Characters", groups: "Groups" };
-var reasoningModes = ["inherit", "off", "low", "medium", "high"];
+var reasoningModes = ["inherit", "off", "low", "medium", "high", "xhigh", "max"];
 function defaultAuthor() {
   return {
     connection: "",
@@ -486,9 +486,16 @@ ${output}`
 // src/service.ts
 var validId = (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
 var worldFile = (id) => `worlds/${id}.json`;
+var defaultsFile = "author-defaults.json";
 var conflict = "This world has changed. Reload it before trying again.";
 var blockedFinish = /safety|content_filter|prohibited|recitation|refusal|block/i;
 var lengthFinish = /length|max_tokens/i;
+function stripThinkingTags(raw) {
+  const closed = raw.replace(/<(?:think|thought|thinking)>[\s\S]*?<\/(?:think|thought|thinking)>/gi, "");
+  const unclosed = closed.replace(/<(?:think|thought|thinking)>[\s\S]*$/gi, "");
+  const visible = unclosed.trim();
+  return { visible, hadThinking: unclosed.length !== raw.length };
+}
 function reasoningOverride(mode) {
   if (mode === "inherit")
     return;
@@ -504,7 +511,7 @@ function outputBudget(totalEntries, connection, mode, customMaxTokens) {
     return Math.max(4096, base);
   const bound = connection.reasoning_bindings?.settings;
   const effort = mode !== "inherit" ? mode : bound?.apiReasoning ? bound.reasoningEffort : undefined;
-  const floor = effort === "max" ? 40960 : effort === "high" ? 20480 : effort === "medium" ? 12288 : 8192;
+  const floor = effort === "max" ? 40960 : effort === "xhigh" ? 32768 : effort === "high" ? 20480 : effort === "medium" ? 12288 : 8192;
   return Math.max(floor, base);
 }
 function stopReason(out) {
@@ -547,15 +554,16 @@ async function generateWithFallback(api, baseInput, totalEntries, customMaxToken
   signal.throwIfAborted();
   const first = await api.generate.raw(baseInput);
   signal.throwIfAborted();
-  if (typeof first?.content === "string" && first.content.trim())
+  const firstStripped = typeof first?.content === "string" ? stripThinkingTags(first.content) : { visible: "", hadThinking: false };
+  if (firstStripped.visible)
     return first.content;
   if (isBlocked(first)) {
     const reason = stopReason(first);
     throw new Error(`The model filtered or refused this request${reason ? ` (${reason})` : ""}. Try adjusting your brief or choosing another model.`);
   }
   const firstFinish = first?.finish_reason || "";
-  const reasoningExhausted = Boolean(first?.reasoning?.trim()) || lengthFinish.test(firstFinish);
-  api.log.warn(`Worldbuilder received empty text on initial generation (finish=${firstFinish || "unknown"}, reasoning=${Boolean(first?.reasoning?.trim())}); retrying with reasoning off.`);
+  const reasoningExhausted = Boolean(first?.reasoning?.trim()) || firstStripped.hadThinking || lengthFinish.test(firstFinish);
+  api.log.warn(`Worldbuilder received empty text on initial generation (finish=${firstFinish || "unknown"}, reasoning=${reasoningExhausted}); retrying with reasoning off.`);
   const retryInput = {
     ...baseInput,
     reasoning: { source: "off" },
@@ -577,17 +585,33 @@ async function generateWithFallback(api, baseInput, totalEntries, customMaxToken
     second = await api.generate.raw(retryInput);
   }
   signal.throwIfAborted();
-  if (typeof second?.content === "string" && second.content.trim())
+  const secondStripped = typeof second?.content === "string" ? stripThinkingTags(second.content) : { visible: "", hadThinking: false };
+  if (secondStripped.visible)
     return second.content;
   if (isBlocked(second)) {
     const reason = stopReason(second);
     throw new Error(`The model filtered or refused this request${reason ? ` (${reason})` : ""}. Try adjusting your brief or choosing another model.`);
   }
   const reason = stopReason(second) || stopReason(first);
-  if (reasoningExhausted || Boolean(second?.reasoning?.trim()) || lengthFinish.test(second?.finish_reason || "")) {
+  if (reasoningExhausted || Boolean(second?.reasoning?.trim()) || secondStripped.hadThinking || lengthFinish.test(second?.finish_reason || "")) {
     throw new Error(`The model spent its token budget on reasoning without returning entries${reason ? ` (${reason})` : ""}. Try raising Max output tokens, setting Thinking to Off, or choosing a smaller batch.`);
   }
   throw new Error(`The model returned no text${reason ? ` (${reason})` : ""}. Try another model or a smaller batch.`);
+}
+async function listAllBookEntries(api, bookId, userId) {
+  const all = [];
+  let offset = 0;
+  const pageSize = 200;
+  const cap = 2000;
+  while (all.length < cap) {
+    const page = await api.world_books.entries.list(bookId, { limit: pageSize, offset, userId });
+    const batch = page.data ?? [];
+    all.push(...batch);
+    if (batch.length < pageSize || all.length >= (page.total ?? all.length))
+      break;
+    offset += batch.length;
+  }
+  return all;
 }
 async function loadWorldBooks(api, card, userId) {
   check(api.world_books && typeof api.world_books.entries?.list === "function", "Lumiverse World Books could not be read. Grant World Books permission in Extensions or turn off Lumiverse World Books in Story context.");
@@ -600,13 +624,16 @@ async function loadWorldBooks(api, card, userId) {
   const bookIds = [...new Set([...card?.world_book_ids ?? [], ...globalIds].filter(Boolean))];
   const out = [];
   for (const bookId of bookIds) {
+    let bookName = "";
     try {
-      const [book, page] = await Promise.all([
-        typeof api.world_books.get === "function" ? api.world_books.get(bookId, userId) : Promise.resolve(null),
-        api.world_books.entries.list(bookId, { limit: 200, userId })
-      ]);
-      const bookName = book?.name?.trim() || "";
-      for (const entry of page.data ?? []) {
+      if (typeof api.world_books.get === "function") {
+        const book = await api.world_books.get(bookId, userId);
+        if (book === null)
+          continue;
+        bookName = book.name?.trim() || "";
+      }
+      const entries = await listAllBookEntries(api, bookId, userId);
+      for (const entry of entries) {
         if (entry.disabled || !entry.content?.trim())
           continue;
         out.push({
@@ -634,6 +661,33 @@ function defaultEra(b) {
     return "Captured from chat";
   return "Ongoing scene";
 }
+var defaultAuthorKeys = [
+  "connection",
+  "model",
+  "reasoning",
+  "freedom",
+  "maxTokens",
+  "contextTurns",
+  "turnChars",
+  "loreBudget",
+  "cardChars",
+  "cardExtras",
+  "worldBooks",
+  "cardExtrasChars",
+  "worldBookBudget"
+];
+function pickKnownDefaults(raw, validated) {
+  const picked = {};
+  for (const k of defaultAuthorKeys) {
+    if (Object.hasOwn(raw, k) && raw[k] !== undefined) {
+      picked[k] = validated[k];
+    }
+  }
+  return picked;
+}
+function commentBaseKey(comment) {
+  return comment.split(" \xB7 ")[0].trim().toLowerCase();
+}
 function register(api) {
   const writes = new Map;
   const jobs = new Map;
@@ -648,11 +702,74 @@ function register(api) {
         writes.delete(key);
     }
   }
+  async function loadDefaults(userId) {
+    try {
+      if (!await api.userStorage.exists(defaultsFile, userId))
+        return null;
+      const raw = await api.userStorage.getJson(defaultsFile, { userId });
+      if (!raw || typeof raw !== "object")
+        return null;
+      const validated = readAuthor(raw, false);
+      return pickKnownDefaults(raw, validated);
+    } catch {
+      return null;
+    }
+  }
+  async function saveDefaultsPatch(userId, patch) {
+    await locked(`${userId}:defaults`, async () => {
+      try {
+        const existing = await loadDefaults(userId) ?? {};
+        const merged = readAuthor({ ...existing, ...patch }, false);
+        const toStore = pickKnownDefaults({ ...existing, ...patch }, merged);
+        await api.userStorage.setJson(defaultsFile, toStore, { userId, indent: 0 });
+      } catch {}
+    });
+  }
   async function load(chat, userId) {
     const path = worldFile(chat);
-    if (!await api.userStorage.exists(path, userId))
-      return emptyWorld();
-    return readStored(await api.userStorage.getJson(path, { userId }));
+    const exists = await api.userStorage.exists(path, userId);
+    const w = exists ? readStored(await api.userStorage.getJson(path, { userId })) : emptyWorld();
+    if (!w.author.connection) {
+      const defaults = await loadDefaults(userId);
+      if (defaults) {
+        w.author = readAuthor({ ...w.author, ...defaults }, false);
+      }
+    }
+    return w;
+  }
+  async function loadCardBooks(characterId, userId) {
+    if (!characterId)
+      return { characterName: "", attachedBooks: [] };
+    try {
+      const card = await api.characters.get(characterId, userId);
+      if (!card)
+        return { characterName: "", attachedBooks: [] };
+      const ids = [...new Set((card.world_book_ids ?? []).filter(Boolean))];
+      const attachedBooks = [];
+      let permissionFailed = false;
+      if (ids.length && api.world_books && typeof api.world_books.get === "function") {
+        for (const bookId of ids) {
+          try {
+            const book = await api.world_books.get(bookId, userId);
+            if (book)
+              attachedBooks.push({ id: book.id, name: book.name || "Untitled World Book" });
+          } catch {
+            permissionFailed = true;
+          }
+        }
+      } else if (ids.length) {
+        permissionFailed = true;
+      }
+      return {
+        characterName: card.name || "",
+        attachedBooks,
+        ...permissionFailed && !attachedBooks.length ? {
+          booksWarning: "Grant World Books permission in Extensions to view or append to attached lorebooks."
+        } : {}
+      };
+    } catch {
+      return { characterName: "", attachedBooks: [] };
+    }
   }
   function id() {
     check(api.uuid && (api.host.capabilities["uuid-v1"] ?? 0) >= 1, "Please update Lumiverse for Spindle UUID support.");
@@ -747,6 +864,17 @@ function register(api) {
       const models = await api.connections.getModels(command.connection, userId);
       return { models: models.map((m) => ({ id: m.id, label: m.label || m.id })) };
     }
+    if (command.type === "saveAuthor") {
+      await locked(key, async () => {
+        const infoCheck = await api.chats.get(chat, userId);
+        check(infoCheck && infoCheck.id === chat, "Chat unavailable. Open a chat and grant Chats permission.");
+        const w = await load(chat, userId);
+        w.author = readAuthor({ ...w.author, ...command.author }, false);
+        await api.userStorage.setJson(worldFile(chat), w, { userId, indent: 0 });
+        await saveDefaultsPatch(userId, command.author);
+      });
+      return { ok: true };
+    }
     const info = await api.chats.get(chat, userId);
     check(info && info.id === chat, "Chat unavailable. Open a chat and grant Chats permission.");
     const desiredTail = command.type === "generate" ? Math.max(16, (command.brief?.contextTurns ?? 12) + 8) : command.type === "reroll" ? 48 : 16;
@@ -763,41 +891,128 @@ function register(api) {
       warning = "Recent turns unavailable. Check Chat Mutation permission for scene suggestions and preview.";
     }
     const previewTurns = turns.slice(-12);
+    let cardMeta = await loadCardBooks(info.character_id, userId);
     function snapshot(world) {
       return {
         world,
         name: info.name || "Untitled chat",
+        characterName: cardMeta.characterName,
+        attachedBooks: cardMeta.attachedBooks,
+        ...cardMeta.booksWarning ? { booksWarning: cardMeta.booksWarning } : {},
         warning,
         suggestion: !warning && world.prefs.suggest ? suggest(previewTurns, !!world.entries.length, world.dismissed) : null,
         preview: recall(world, previewTurns.map((t) => t.content))
       };
     }
-    if (command.type === "load")
-      return { snapshot: snapshot(await load(chat, userId)) };
+    if (command.type === "load") {
+      const current = await locked(key, () => load(chat, userId));
+      return { snapshot: snapshot(current) };
+    }
     if (command.type === "exportBook") {
       check(api.world_books && typeof api.world_books.create === "function", "World Book export requires World Books permission. Enable it in Lumiverse Extensions.");
-      const w = await load(chat, userId);
+      const w = await locked(key, () => load(chat, userId));
       const list = command.includeDisabled ? w.entries : w.entries.filter((e) => e.enabled);
       check(list.length > 0, "No entries available to export to a World Book.");
+      const mode = command.mode === "append" ? "append" : "create";
+      if (mode === "append") {
+        const targetId = (command.targetBookId || "").trim();
+        check(targetId, "Choose an attached World Book to add entries to.");
+        const existingBook = await api.world_books.get(targetId, userId);
+        check(existingBook, "That World Book is no longer available. Reload and choose another.");
+        const existingEntries = await listAllBookEntries(api, existingBook.id, userId);
+        const seenComments = new Set(existingEntries.map((item) => commentBaseKey(item.comment || "")).filter(Boolean));
+        const seenBodies = new Set(existingEntries.map((item) => (item.content || "").trim().toLowerCase()).filter(Boolean));
+        const minOrder = existingEntries.reduce((low, item) => typeof item.order_value === "number" ? Math.min(low, item.order_value) : low, 100);
+        let order = minOrder - 1;
+        let addedCount = 0;
+        let skipped = 0;
+        for (const e of list) {
+          const comment = `[${names[e.category]}] ${e.title}${e.era ? ` \xB7 ${e.era}` : ""}`;
+          const base = commentBaseKey(comment);
+          if (seenComments.has(base) || seenBodies.has(e.text.trim().toLowerCase())) {
+            skipped++;
+            continue;
+          }
+          const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))];
+          await api.world_books.entries.create(existingBook.id, {
+            comment,
+            key: keys,
+            content: e.text,
+            constant: e.pinned,
+            disabled: !e.enabled,
+            match_whole_words: true,
+            order_value: order--
+          }, userId);
+          seenComments.add(base);
+          seenBodies.add(e.text.trim().toLowerCase());
+          addedCount++;
+        }
+        return {
+          book: {
+            id: existingBook.id,
+            name: existingBook.name,
+            count: addedCount,
+            skipped,
+            mode: "append",
+            attached: true
+          },
+          refreshed: snapshot(w)
+        };
+      }
       const name = (command.name || "").trim().slice(0, 120) || `Worldbuilder \xB7 ${info.name || "World"}`;
       const book = await api.world_books.create({
         name,
         description: `Exported from Worldbuilder (${info.name || "chat"}).${w.tone ? ` Tone: ${w.tone}` : ""}`
       }, userId);
-      let order = 100;
-      for (const e of list) {
-        const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))];
-        await api.world_books.entries.create(book.id, {
-          comment: `[${names[e.category]}] ${e.title}${e.era ? ` \xB7 ${e.era}` : ""}`,
-          key: keys,
-          content: e.text,
-          constant: e.pinned,
-          disabled: !e.enabled,
-          match_whole_words: true,
-          order_value: order--
-        }, userId);
+      try {
+        let order = 100;
+        for (const e of list) {
+          const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))];
+          await api.world_books.entries.create(book.id, {
+            comment: `[${names[e.category]}] ${e.title}${e.era ? ` \xB7 ${e.era}` : ""}`,
+            key: keys,
+            content: e.text,
+            constant: e.pinned,
+            disabled: !e.enabled,
+            match_whole_words: true,
+            order_value: order--
+          }, userId);
+        }
+      } catch (err) {
+        if (typeof api.world_books.delete === "function") {
+          try {
+            await api.world_books.delete(book.id, userId);
+          } catch {}
+        }
+        throw err;
       }
-      return { book: { id: book.id, name: book.name, count: list.length } };
+      let attached = false;
+      let attachWarning;
+      if (command.attachToCard && info.character_id && typeof api.characters.update === "function") {
+        try {
+          const card = await api.characters.get(info.character_id, userId);
+          if (card) {
+            const nextIds = [...new Set([...card.world_book_ids ?? [], book.id])];
+            await api.characters.update(info.character_id, { world_book_ids: nextIds }, userId);
+            attached = true;
+            cardMeta = await loadCardBooks(info.character_id, userId);
+          }
+        } catch {
+          attachWarning = "The World Book was created, but could not be attached to the character card automatically.";
+        }
+      }
+      return {
+        book: {
+          id: book.id,
+          name: book.name,
+          count: list.length,
+          skipped: 0,
+          mode: "create",
+          attached,
+          ...attachWarning ? { attachWarning } : {}
+        },
+        refreshed: snapshot(w)
+      };
     }
     async function commit(change, revision, signal) {
       return locked(key, async () => {
@@ -815,7 +1030,7 @@ function register(api) {
     }
     check(signal, "No generation session.");
     signal.throwIfAborted();
-    const w = await load(chat, userId);
+    const w = await locked(key, () => load(chat, userId));
     check(w.revision === command.revision, conflict);
     if (command.type === "reroll") {
       const target = w.entries.find((e) => e.id === command.id);
@@ -823,21 +1038,23 @@ function register(api) {
       const previous = structuredClone(target);
       const a = w.author;
       let connection = a.connection ? await api.connections.get(a.connection, userId) : null;
+      const fallbackUsed = !connection;
       if (!connection) {
         const list = await api.connections.list(userId);
         connection = list.find((c) => c.is_default) ?? list[0] ?? null;
       }
       check(connection, "Save an LLM connection in Lumiverse to reroll entries.");
-      const model = a.model || connection.model;
+      const model = !fallbackUsed && a.model || connection.model;
       check(model, "Choose or enter a model ID in Generate lore first.");
-      const card = a.character && info.character_id ? await api.characters.get(info.character_id, userId) : null;
+      const card = (a.character || a.cardExtras || a.worldBooks) && info.character_id ? await api.characters.get(info.character_id, userId) : null;
+      const externalBooks = a.worldBooks ? await loadWorldBooks(api, card, userId) : undefined;
       const input = {
         type: "raw",
         userId,
         connection_id: connection.id,
         provider: connection.provider,
         model,
-        messages: rerollMessages(w, target, a, turns, card),
+        messages: rerollMessages(w, target, a, turns, card, externalBooks),
         reasoning: reasoningOverride(a.reasoning),
         signal,
         parameters: { max_tokens: outputBudget(1, connection, a.reasoning, a.maxTokens) }
@@ -883,7 +1100,7 @@ function register(api) {
     const rows = parseEntries(content, b, w.entries, era);
     const batch = await id();
     const added = await Promise.all(rows.map(async (row) => ({ ...row, id: await id(), origin: "generated", batch })));
-    return await commit(async (current) => {
+    const res = await commit(async (current) => {
       current.author = {
         connection: b.connection,
         model: b.model,
@@ -908,6 +1125,8 @@ function register(api) {
       current.entries.unshift(...added);
       current.dismissed = snapshot(w).suggestion?.key ?? w.dismissed;
     }, command.revision, signal);
+    await saveDefaultsPatch(userId, res.snapshot.world.author);
+    return res;
   }
   async function dispatch(req, userId) {
     if (req.command.type !== "generate" && req.command.type !== "reroll")

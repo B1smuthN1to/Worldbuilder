@@ -49,7 +49,8 @@ function detectHostDark(): boolean {
   if (attr.includes('dark') || html.classList.contains('dark') || body?.classList.contains('dark')) {
     return true
   }
-  if (attr.includes('light') || html.classList.contains('light')) return false
+  if (attr.includes('light') || html.classList.contains('light') || body?.classList.contains('light'))
+    return false
   if (typeof getComputedStyle === 'function') {
     for (const el of [body, html]) {
       if (!el) continue
@@ -108,10 +109,15 @@ export function setup(ctx: SpindleFrontendContext) {
       host.dataset.scroll = 'host'
       host.style.height = 'auto'
       host.style.flex = ''
+      const cs = getComputedStyle(scroller)
+      host.style.setProperty('--host-pad-top', cs.paddingTop || '0px')
+      host.style.setProperty('--host-pad-bottom', cs.paddingBottom || '0px')
     } else {
       host.dataset.scroll = 'self'
       host.style.height = '100%'
       host.style.flex = '1 1 auto'
+      host.style.removeProperty('--host-pad-top')
+      host.style.removeProperty('--host-pad-bottom')
     }
   }
   function scrollTop() {
@@ -130,14 +136,12 @@ export function setup(ctx: SpindleFrontendContext) {
       return Promise.reject(new Error('Update Lumiverse to use frontend UUIDs.'))
     return new Promise((resolve, reject) => {
       const request = uuid.v4()
-      const generation = command.type === 'generate'
-      const timer = setTimeout(
-        () => {
-          if (generation) stop(chat, request)
-          pending.get(request)?.finish()
-        },
-        generation ? 160000 : 25000,
-      )
+      const generation = command.type === 'generate' || command.type === 'reroll'
+      const timeoutMs = generation ? 160000 : command.type === 'exportBook' ? 120000 : 25000
+      const timer = setTimeout(() => {
+        if (generation) stop(chat, request)
+        pending.get(request)?.finish()
+      }, timeoutMs)
       pending.set(request, {
         chat,
         generation,
@@ -250,10 +254,9 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   media?.addEventListener?.('change', onThemeChange)
   const observer = typeof MutationObserver !== 'undefined' ? new MutationObserver(onThemeChange) : null
-  observer?.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'style'],
-  })
+  const obsOpts = { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'style'] }
+  observer?.observe(document.documentElement, obsOpts)
+  if (document.body) observer?.observe(document.body, obsOpts)
   const onResize = () => updateScrollMode()
   window.addEventListener?.('resize', onResize)
   const layoutFrame =

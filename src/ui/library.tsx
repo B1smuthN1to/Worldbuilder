@@ -19,8 +19,9 @@ type Props = {
   pick: (value: Filter) => void
   query: string
   search: (q: string) => void
-  focusId: string | null
+  focusTarget: { id: string; seq: number } | null
   focusEntry: (id: string) => void
+  clearFocus: () => void
 }
 const tips = {
   all: 'Start with a memory, a person or a community. Add your own detail or let the writing model suggest connected lore.',
@@ -45,22 +46,27 @@ function Card({
   open,
   weave,
   duplicate,
-  forceExpand,
+  focusSeq,
   jump,
-}: Pick<Props, 'busy' | 'open' | 'run' | 'weave' | 'duplicate'> & {
+  clearFocus,
+}: Pick<Props, 'busy' | 'open' | 'run' | 'weave' | 'duplicate' | 'clearFocus'> & {
   e: Entry
   all: Entry[]
-  forceExpand: boolean
+  focusSeq: number | null
   jump: (id: string) => void
 }) {
-  const [expanded, expand] = useState(forceExpand)
+  const [expanded, expand] = useState(focusSeq !== null)
   const cardRef = useRef<HTMLElement>(null)
+  const readBtnRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (forceExpand) {
+    if (focusSeq !== null) {
       expand(true)
-      cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      const reduced =
+        typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      cardRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
+      readBtnRef.current?.focus({ preventScroll: true })
     }
-  }, [forceExpand])
+  }, [focusSeq])
 
   const segments = expanded ? findSegments(e, all) : null
   const backlinks = expanded ? findBacklinks(e, all) : []
@@ -68,7 +74,7 @@ function Card({
   return (
     <article
       ref={cardRef}
-      class={`${e.category} ${e.enabled ? '' : 'muted'} ${forceExpand ? 'focused' : ''}`}
+      class={`${e.category} ${e.enabled ? '' : 'muted'} ${focusSeq !== null ? 'focused' : ''}`}
     >
       <div class="row card-top">
         <span class="category grow">
@@ -76,17 +82,19 @@ function Card({
           {names[e.category]}
         </span>
         <IconButton name="edit" title={`Edit ${e.title}`} click={() => open('editor', e)} disabled={busy} />
-        <IconButton
-          name="context"
-          active={e.inGeneration}
-          title={
-            e.inGeneration
-              ? `Exclude ${e.title} from lore generation`
-              : `Include ${e.title} in lore generation`
-          }
-          disabled={busy}
-          click={() => run({ type: 'save', id: e.id, entry: { ...e, inGeneration: !e.inGeneration } })}
-        />
+        <span class="gen-icon">
+          <IconButton
+            name="context"
+            active={e.inGeneration}
+            title={
+              e.inGeneration
+                ? `Exclude ${e.title} from lore generation`
+                : `Include ${e.title} in lore generation`
+            }
+            disabled={busy}
+            click={() => run({ type: 'save', id: e.id, entry: { ...e, inGeneration: !e.inGeneration } })}
+          />
+        </span>
         <IconButton
           name="pin"
           active={e.pinned}
@@ -102,7 +110,17 @@ function Card({
         />
       </div>
       <div class="read-wrap">
-        <button class="read" type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+        <button
+          ref={readBtnRef}
+          class="read"
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => {
+            const next = !expanded
+            expand(next)
+            if (!next && focusSeq !== null) clearFocus()
+          }}
+        >
           <span class="title">{e.title}</span>
           {!expanded && <span class="body clipped">{e.text}</span>}
           {!expanded && (!e.inGeneration || e.era) && (
@@ -190,10 +208,15 @@ export function Library({
   pick,
   query,
   search,
-  focusId,
+  focusTarget,
   focusEntry,
+  clearFocus,
 }: Props) {
   const [searching, show] = useState(!!query)
+  const searchRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (searching) searchRef.current?.focus()
+  }, [searching])
   const [status, setStatus] = useState<StatusFilter>('all')
   const [timeline, setTimeline] = useState(false)
   const [bulkOpen, setBulkOpen] = useState(false)
@@ -311,9 +334,7 @@ export function Library({
           type="search"
           placeholder="Search titles, lore, eras or keywords…"
           value={query}
-          ref={(el) => {
-            if (el && !el.value) el.focus()
-          }}
+          ref={searchRef}
           onInput={(e) => search(e.currentTarget.value)}
         />
       )}
@@ -406,8 +427,9 @@ export function Library({
                     weave={weave}
                     duplicate={duplicate}
                     busy={busy}
-                    forceExpand={focusId === e.id}
+                    focusSeq={focusTarget?.id === e.id ? focusTarget.seq : null}
                     jump={jump}
+                    clearFocus={clearFocus}
                   />
                 ))}
               </div>
@@ -426,8 +448,9 @@ export function Library({
               weave={weave}
               duplicate={duplicate}
               busy={busy}
-              forceExpand={focusId === e.id}
+              focusSeq={focusTarget?.id === e.id ? focusTarget.seq : null}
               jump={jump}
+              clearFocus={clearFocus}
             />
           ))}
         </div>

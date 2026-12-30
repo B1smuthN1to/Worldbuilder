@@ -5,7 +5,7 @@ export const categories = ['history', 'characters', 'groups'] as const
 export type Category = (typeof categories)[number]
 export const names = { history: 'History', characters: 'Characters', groups: 'Groups' }
 
-export const reasoningModes = ['inherit', 'off', 'low', 'medium', 'high'] as const
+export const reasoningModes = ['inherit', 'off', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ReasoningMode = (typeof reasoningModes)[number]
 
 export type Lore = { category: Category; title: string; text: string; keywords: string[]; era?: string }
@@ -95,9 +95,13 @@ export function emptyWorld(): World {
 }
 
 export type Match = { id: string; reason: string }
+export type AttachedBook = { id: string; name: string }
 export type Snapshot = {
   world: World
   name: string
+  characterName: string
+  attachedBooks: AttachedBook[]
+  booksWarning?: string
   suggestion: Suggestion | null
   preview: Match[]
   warning: string
@@ -119,15 +123,35 @@ export type Action =
   | { type: 'bulk'; ids: string[]; patch: BulkPatch }
   | { type: 'undo'; batch: string }
   | { type: 'import'; entries: Draft[] }
-  | { type: 'exportBook'; name: string; includeDisabled: boolean }
+  | {
+      type: 'exportBook'
+      mode: 'create' | 'append'
+      name: string
+      targetBookId?: string
+      attachToCard?: boolean
+      includeDisabled: boolean
+    }
 export type Command =
   | { type: 'load' }
   | { type: 'models'; connection: string }
+  | { type: 'saveAuthor'; author: Partial<Author> }
   | (Action & { revision: number })
 export type Request = { request: string; chat: string; command: Command }
 export type Model = { id: string; label: string }
-export type BookResult = { id: string; name: string; count: number }
-export type Result = { snapshot: Snapshot; previous?: Entry } | { models: Model[] } | { book: BookResult }
+export type BookResult = {
+  id: string
+  name: string
+  count: number
+  skipped: number
+  mode: 'create' | 'append'
+  attached: boolean
+  attachWarning?: string
+}
+export type Result =
+  | { snapshot: Snapshot; previous?: Entry }
+  | { models: Model[] }
+  | { book: BookResult; refreshed?: Snapshot }
+  | { ok: true }
 export type Reply = { request: string; chat: string } & (Result | { error: string })
 
 export function check(ok: unknown, message: string): asserts ok {

@@ -4,6 +4,7 @@ import type {
   GenerationReasoningOverrideDTO,
   GenerationRequestDTO,
   SpindleAPI,
+  WorldBookEntryDTO,
 } from 'lumiverse-spindle-types'
 import {
   check,
@@ -13,16 +14,30 @@ import {
   names,
   parseEntries,
   preferences,
+  readAuthor,
   readBrief,
   readStored,
 } from './world'
-import type { Action, Brief, Entry, ReasoningMode, Reply, Request, Result, Snapshot, World } from './world'
+import type {
+  Action,
+  AttachedBook,
+  Author,
+  Brief,
+  Entry,
+  ReasoningMode,
+  Reply,
+  Request,
+  Result,
+  Snapshot,
+  World,
+} from './world'
 import { suggest, type Turn } from './moments'
 import { inject, recall } from './recall'
 import { generationMessages, rerollMessages, type ExternalBookEntry } from './generation'
 
 const validId = (id: string) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id)
 const worldFile = (id: string) => `worlds/${id}.json`
+const defaultsFile = 'author-defaults.json'
 const conflict = 'This world has changed. Reload it before trying again.'
 
 type RawGenerationOutput = {
@@ -34,6 +49,13 @@ type RawGenerationOutput = {
 
 const blockedFinish = /safety|content_filter|prohibited|recitation|refusal|block/i
 const lengthFinish = /length|max_tokens/i
+
+function stripThinkingTags(raw: string): { visible: string; hadThinking: boolean } {
+  const closed = raw.replace(/<(?:think|thought|thinking)>[\s\S]*?<\/(?:think|thought|thinking)>/gi, '')
+  const unclosed = closed.replace(/<(?:think|thought|thinking)>[\s\S]*$/gi, '')
+  const visible = unclosed.trim()
+  return { visible, hadThinking: unclosed.length !== raw.length }
+}
 
 function reasoningOverride(mode: ReasoningMode): GenerationReasoningOverrideDTO | undefined {
   if (mode === 'inherit') return undefined
@@ -54,7 +76,16 @@ function outputBudget(
     | { apiReasoning?: boolean; reasoningEffort?: string }
     | undefined
   const effort = mode !== 'inherit' ? mode : bound?.apiReasoning ? bound.reasoningEffort : undefined
-  const floor = effort === 'max' ? 40960 : effort === 'high' ? 20480 : effort === 'medium' ? 12288 : 8192
+  const floor =
+    effort === 'max'
+      ? 40960
+      : effort === 'xhigh'
+        ? 32768
+        : effort === 'high'
+          ? 20480
+          : effort === 'medium'
+            ? 12288
+            : 8192
   return Math.max(floor, base)
 }
 
@@ -112,7 +143,11 @@ async function generateWithFallback(
   signal.throwIfAborted()
   const first = (await api.generate.raw(baseInput)) as RawGenerationOutput | undefined
   signal.throwIfAborted()
-  if (typeof first?.content === 'string' && first.content.trim()) return first.content
+  const firstStripped =
+    typeof first?.content === 'string'
+      ? stripThinkingTags(first.content)
+      : { visible: '', hadThinking: false }
+  if (firstStripped.visible) return first!.content!
 
   if (isBlocked(first)) {
     const reason = stopReason(first)
@@ -122,9 +157,10 @@ async function generateWithFallback(
   }
 
   const firstFinish = first?.finish_reason || ''
-  const reasoningExhausted = Boolean(first?.reasoning?.trim()) || lengthFinish.test(firstFinish)
+  const reasoningExhausted =
+    Boolean(first?.reasoning?.trim()) || firstStripped.hadThinking || lengthFinish.test(firstFinish)
   api.log.warn(
-    `Worldbuilder received empty text on initial generation (finish=${firstFinish || 'unknown'}, reasoning=${Boolean(first?.reasoning?.trim())}); retrying with reasoning off.`,
+    `Worldbuilder received empty text on initial generation (finish=${firstFinish || 'unknown'}, reasoning=${reasoningExhausted}); retrying with reasoning off.`,
   )
 
   const retryInput: GenerationRequestDTO & { provider: string; model: string } = {
@@ -148,7 +184,11 @@ async function generateWithFallback(
     second = (await api.generate.raw(retryInput)) as RawGenerationOutput | undefined
   }
   signal.throwIfAborted()
-  if (typeof second?.content === 'string' && second.content.trim()) return second.content
+  const secondStripped =
+    typeof second?.content === 'string'
+      ? stripThinkingTags(second.content)
+      : { visible: '', hadThinking: false }
+  if (secondStripped.visible) return second!.content!
 
   if (isBlocked(second)) {
     const reason = stopReason(second)
@@ -161,6 +201,7 @@ async function generateWithFallback(
   if (
     reasoningExhausted ||
     Boolean(second?.reasoning?.trim()) ||
+    secondStripped.hadThinking ||
     lengthFinish.test(second?.finish_reason || '')
   ) {
     throw new Error(
@@ -170,6 +211,25 @@ async function generateWithFallback(
   throw new Error(
     `The model returned no text${reason ? ` (${reason})` : ''}. Try another model or a smaller batch.`,
   )
+}
+
+async function listAllBookEntries(
+  api: SpindleAPI,
+  bookId: string,
+  userId: string,
+): Promise<WorldBookEntryDTO[]> {
+  const all: WorldBookEntryDTO[] = []
+  let offset = 0
+  const pageSize = 200
+  const cap = 2000
+  while (all.length < cap) {
+    const page = await api.world_books.entries.list(bookId, { limit: pageSize, offset, userId })
+    const batch = page.data ?? []
+    all.push(...batch)
+    if (batch.length < pageSize || all.length >= (page.total ?? all.length)) break
+    offset += batch.length
+  }
+  return all
 }
 
 async function loadWorldBooks(
@@ -192,15 +252,15 @@ async function loadWorldBooks(
   const bookIds = [...new Set([...(card?.world_book_ids ?? []), ...globalIds].filter(Boolean))]
   const out: ExternalBookEntry[] = []
   for (const bookId of bookIds) {
+    let bookName = ''
     try {
-      const [book, page] = await Promise.all([
-        typeof api.world_books.get === 'function'
-          ? api.world_books.get(bookId, userId)
-          : Promise.resolve(null),
-        api.world_books.entries.list(bookId, { limit: 200, userId }),
-      ])
-      const bookName = book?.name?.trim() || ''
-      for (const entry of page.data ?? []) {
+      if (typeof api.world_books.get === 'function') {
+        const book = await api.world_books.get(bookId, userId)
+        if (book === null) continue // Skip dangling/deleted World Book references cleanly.
+        bookName = book.name?.trim() || ''
+      }
+      const entries = await listAllBookEntries(api, bookId, userId)
+      for (const entry of entries) {
         if (entry.disabled || !entry.content?.trim()) continue
         out.push({
           book: bookName,
@@ -227,6 +287,36 @@ function defaultEra(b: Brief): string {
   return 'Ongoing scene'
 }
 
+const defaultAuthorKeys = [
+  'connection',
+  'model',
+  'reasoning',
+  'freedom',
+  'maxTokens',
+  'contextTurns',
+  'turnChars',
+  'loreBudget',
+  'cardChars',
+  'cardExtras',
+  'worldBooks',
+  'cardExtrasChars',
+  'worldBookBudget',
+] as const
+
+function pickKnownDefaults(raw: Record<string, unknown>, validated: Author): Partial<Author> {
+  const picked: Partial<Author> = {}
+  for (const k of defaultAuthorKeys) {
+    if (Object.hasOwn(raw, k) && raw[k] !== undefined) {
+      ;(picked as Record<string, unknown>)[k] = validated[k]
+    }
+  }
+  return picked
+}
+
+function commentBaseKey(comment: string): string {
+  return comment.split(' · ')[0].trim().toLowerCase()
+}
+
 export function register(api: SpindleAPI) {
   const writes = new Map<string, Promise<void>>()
   const jobs = new Map<string, { request: string; controller: AbortController }>()
@@ -243,10 +333,77 @@ export function register(api: SpindleAPI) {
       if (writes.get(key) === gate) writes.delete(key)
     }
   }
+  async function loadDefaults(userId: string): Promise<Partial<Author> | null> {
+    try {
+      if (!(await api.userStorage.exists(defaultsFile, userId))) return null
+      const raw = await api.userStorage.getJson<Record<string, unknown>>(defaultsFile, { userId })
+      if (!raw || typeof raw !== 'object') return null
+      const validated = readAuthor(raw as Partial<Author>, false)
+      return pickKnownDefaults(raw, validated)
+    } catch {
+      return null
+    }
+  }
+  async function saveDefaultsPatch(userId: string, patch: Partial<Author>) {
+    await locked(`${userId}:defaults`, async () => {
+      try {
+        const existing = (await loadDefaults(userId)) ?? {}
+        const merged = readAuthor({ ...existing, ...patch }, false)
+        const toStore = pickKnownDefaults({ ...existing, ...patch } as Record<string, unknown>, merged)
+        await api.userStorage.setJson(defaultsFile, toStore, { userId, indent: 0 })
+      } catch {
+        // Non-fatal: per-chat storage still preserves the author settings.
+      }
+    })
+  }
   async function load(chat: string, userId: string): Promise<World> {
     const path = worldFile(chat)
-    if (!(await api.userStorage.exists(path, userId))) return emptyWorld()
-    return readStored(await api.userStorage.getJson(path, { userId }))
+    const exists = await api.userStorage.exists(path, userId)
+    const w = exists ? readStored(await api.userStorage.getJson(path, { userId })) : emptyWorld()
+    if (!w.author.connection) {
+      const defaults = await loadDefaults(userId)
+      if (defaults) {
+        w.author = readAuthor({ ...w.author, ...defaults }, false)
+      }
+    }
+    return w
+  }
+  async function loadCardBooks(
+    characterId: string | null | undefined,
+    userId: string,
+  ): Promise<{ characterName: string; attachedBooks: AttachedBook[]; booksWarning?: string }> {
+    if (!characterId) return { characterName: '', attachedBooks: [] }
+    try {
+      const card = await api.characters.get(characterId, userId)
+      if (!card) return { characterName: '', attachedBooks: [] }
+      const ids = [...new Set((card.world_book_ids ?? []).filter(Boolean))]
+      const attachedBooks: AttachedBook[] = []
+      let permissionFailed = false
+      if (ids.length && api.world_books && typeof api.world_books.get === 'function') {
+        for (const bookId of ids) {
+          try {
+            const book = await api.world_books.get(bookId, userId)
+            if (book) attachedBooks.push({ id: book.id, name: book.name || 'Untitled World Book' })
+          } catch {
+            permissionFailed = true
+          }
+        }
+      } else if (ids.length) {
+        permissionFailed = true
+      }
+      return {
+        characterName: card.name || '',
+        attachedBooks,
+        ...(permissionFailed && !attachedBooks.length
+          ? {
+              booksWarning:
+                'Grant World Books permission in Extensions to view or append to attached lorebooks.',
+            }
+          : {}),
+      }
+    } catch {
+      return { characterName: '', attachedBooks: [] }
+    }
   }
   function id() {
     check(
@@ -349,6 +506,17 @@ export function register(api: SpindleAPI) {
       const models = await api.connections.getModels(command.connection, userId)
       return { models: models.map((m) => ({ id: m.id, label: m.label || m.id })) }
     }
+    if (command.type === 'saveAuthor') {
+      await locked(key, async () => {
+        const infoCheck = await api.chats.get(chat, userId)
+        check(infoCheck && infoCheck.id === chat, 'Chat unavailable. Open a chat and grant Chats permission.')
+        const w = await load(chat, userId)
+        w.author = readAuthor({ ...w.author, ...command.author }, false)
+        await api.userStorage.setJson(worldFile(chat), w, { userId, indent: 0 })
+        await saveDefaultsPatch(userId, command.author)
+      })
+      return { ok: true }
+    }
     // Verify ownership before accessing message APIs, which take only a chat ID.
     const info = await api.chats.get(chat, userId)
     check(info && info.id === chat, 'Chat unavailable. Open a chat and grant Chats permission.')
@@ -375,10 +543,14 @@ export function register(api: SpindleAPI) {
     }
     const previewTurns = turns.slice(-12)
 
+    let cardMeta = await loadCardBooks(info.character_id, userId)
     function snapshot(world: World): Snapshot {
       return {
         world,
         name: info!.name || 'Untitled chat',
+        characterName: cardMeta.characterName,
+        attachedBooks: cardMeta.attachedBooks,
+        ...(cardMeta.booksWarning ? { booksWarning: cardMeta.booksWarning } : {}),
         warning,
         suggestion:
           !warning && world.prefs.suggest
@@ -390,16 +562,78 @@ export function register(api: SpindleAPI) {
         ),
       }
     }
-    if (command.type === 'load') return { snapshot: snapshot(await load(chat, userId)) }
+    if (command.type === 'load') {
+      const current = await locked(key, () => load(chat, userId))
+      return { snapshot: snapshot(current) }
+    }
 
     if (command.type === 'exportBook') {
       check(
         api.world_books && typeof api.world_books.create === 'function',
         'World Book export requires World Books permission. Enable it in Lumiverse Extensions.',
       )
-      const w = await load(chat, userId)
+      const w = await locked(key, () => load(chat, userId))
       const list = command.includeDisabled ? w.entries : w.entries.filter((e) => e.enabled)
       check(list.length > 0, 'No entries available to export to a World Book.')
+
+      const mode = command.mode === 'append' ? 'append' : 'create'
+      if (mode === 'append') {
+        const targetId = (command.targetBookId || '').trim()
+        check(targetId, 'Choose an attached World Book to add entries to.')
+        const existingBook = await api.world_books.get(targetId, userId)
+        check(existingBook, 'That World Book is no longer available. Reload and choose another.')
+        const existingEntries = await listAllBookEntries(api, existingBook.id, userId)
+        const seenComments = new Set(
+          existingEntries.map((item) => commentBaseKey(item.comment || '')).filter(Boolean),
+        )
+        const seenBodies = new Set(
+          existingEntries.map((item) => (item.content || '').trim().toLowerCase()).filter(Boolean),
+        )
+        const minOrder = existingEntries.reduce(
+          (low, item) => (typeof item.order_value === 'number' ? Math.min(low, item.order_value) : low),
+          100,
+        )
+        let order = minOrder - 1
+        let addedCount = 0
+        let skipped = 0
+        for (const e of list) {
+          const comment = `[${names[e.category]}] ${e.title}${e.era ? ` · ${e.era}` : ''}`
+          const base = commentBaseKey(comment)
+          if (seenComments.has(base) || seenBodies.has(e.text.trim().toLowerCase())) {
+            skipped++
+            continue
+          }
+          const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))]
+          await api.world_books.entries.create(
+            existingBook.id,
+            {
+              comment,
+              key: keys,
+              content: e.text,
+              constant: e.pinned,
+              disabled: !e.enabled,
+              match_whole_words: true,
+              order_value: order--,
+            },
+            userId,
+          )
+          seenComments.add(base)
+          seenBodies.add(e.text.trim().toLowerCase())
+          addedCount++
+        }
+        return {
+          book: {
+            id: existingBook.id,
+            name: existingBook.name,
+            count: addedCount,
+            skipped,
+            mode: 'append',
+            attached: true,
+          },
+          refreshed: snapshot(w),
+        }
+      }
+
       const name = (command.name || '').trim().slice(0, 120) || `Worldbuilder · ${info.name || 'World'}`
       const book = await api.world_books.create(
         {
@@ -408,24 +642,62 @@ export function register(api: SpindleAPI) {
         },
         userId,
       )
-      let order = 100
-      for (const e of list) {
-        const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))]
-        await api.world_books.entries.create(
-          book.id,
-          {
-            comment: `[${names[e.category]}] ${e.title}${e.era ? ` · ${e.era}` : ''}`,
-            key: keys,
-            content: e.text,
-            constant: e.pinned,
-            disabled: !e.enabled,
-            match_whole_words: true,
-            order_value: order--,
-          },
-          userId,
-        )
+      try {
+        let order = 100
+        for (const e of list) {
+          const keys = [...new Set([e.title, ...e.keywords].filter(Boolean))]
+          await api.world_books.entries.create(
+            book.id,
+            {
+              comment: `[${names[e.category]}] ${e.title}${e.era ? ` · ${e.era}` : ''}`,
+              key: keys,
+              content: e.text,
+              constant: e.pinned,
+              disabled: !e.enabled,
+              match_whole_words: true,
+              order_value: order--,
+            },
+            userId,
+          )
+        }
+      } catch (err) {
+        if (typeof api.world_books.delete === 'function') {
+          try {
+            await api.world_books.delete(book.id, userId)
+          } catch {
+            // Best-effort rollback of incomplete World Book.
+          }
+        }
+        throw err
       }
-      return { book: { id: book.id, name: book.name, count: list.length } }
+      let attached = false
+      let attachWarning: string | undefined
+      if (command.attachToCard && info.character_id && typeof api.characters.update === 'function') {
+        try {
+          const card = await api.characters.get(info.character_id, userId)
+          if (card) {
+            const nextIds = [...new Set([...(card.world_book_ids ?? []), book.id])]
+            await api.characters.update(info.character_id, { world_book_ids: nextIds }, userId)
+            attached = true
+            cardMeta = await loadCardBooks(info.character_id, userId)
+          }
+        } catch {
+          attachWarning =
+            'The World Book was created, but could not be attached to the character card automatically.'
+        }
+      }
+      return {
+        book: {
+          id: book.id,
+          name: book.name,
+          count: list.length,
+          skipped: 0,
+          mode: 'create',
+          attached,
+          ...(attachWarning ? { attachWarning } : {}),
+        },
+        refreshed: snapshot(w),
+      }
     }
 
     async function commit(change: (w: World) => Promise<void>, revision: number, signal?: AbortSignal) {
@@ -446,7 +718,7 @@ export function register(api: SpindleAPI) {
 
     check(signal, 'No generation session.')
     signal.throwIfAborted()
-    const w = await load(chat, userId)
+    const w = await locked(key, () => load(chat, userId))
     check(w.revision === command.revision, conflict)
 
     if (command.type === 'reroll') {
@@ -457,22 +729,26 @@ export function register(api: SpindleAPI) {
       let connection: ConnectionProfileDTO | null = a.connection
         ? await api.connections.get(a.connection, userId)
         : null
+      const fallbackUsed = !connection
       if (!connection) {
         const list = await api.connections.list(userId)
         connection = list.find((c) => c.is_default) ?? list[0] ?? null
       }
       check(connection, 'Save an LLM connection in Lumiverse to reroll entries.')
-      const model = a.model || connection.model
+      const model = (!fallbackUsed && a.model) || connection.model
       check(model, 'Choose or enter a model ID in Generate lore first.')
       const card =
-        a.character && info.character_id ? await api.characters.get(info.character_id, userId) : null
+        (a.character || a.cardExtras || a.worldBooks) && info.character_id
+          ? await api.characters.get(info.character_id, userId)
+          : null
+      const externalBooks = a.worldBooks ? await loadWorldBooks(api, card, userId) : undefined
       const input = {
         type: 'raw' as const,
         userId,
         connection_id: connection.id,
         provider: connection.provider,
         model,
-        messages: rerollMessages(w, target, a, turns, card),
+        messages: rerollMessages(w, target, a, turns, card, externalBooks),
         reasoning: reasoningOverride(a.reasoning),
         signal,
         parameters: { max_tokens: outputBudget(1, connection, a.reasoning, a.maxTokens) },
@@ -534,7 +810,7 @@ export function register(api: SpindleAPI) {
     const added = await Promise.all(
       rows.map(async (row) => ({ ...row, id: await id(), origin: 'generated' as const, batch })),
     )
-    return await commit(
+    const res = await commit(
       async (current) => {
         current.author = {
           connection: b.connection,
@@ -563,6 +839,8 @@ export function register(api: SpindleAPI) {
       command.revision,
       signal,
     )
+    await saveDefaultsPatch(userId, res.snapshot.world.author)
+    return res
   }
 
   async function dispatch(req: Request, userId: string) {

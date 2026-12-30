@@ -122,7 +122,26 @@ const on = (event: string, fn: () => void) => {
 }
 const emit = (event: string) => listeners.get(event)?.forEach((fn) => fn())
 const front = new Set<(r: Reply) => void>()
-const books: Array<{ id: string; name: string; entries: any[] }> = []
+const cardBookIds = ['attached-lore']
+const books: Array<{ id: string; name: string; description?: string; entries: any[] }> = [
+  {
+    id: 'attached-lore',
+    name: 'Vale Lorebook',
+    description: 'Attached lore',
+    entries: [
+      {
+        id: 'wb-demo-1',
+        comment: 'The Old Bell',
+        content: 'The bell once hung above the glass dam before the flood.',
+        key: ['bell', 'flood'],
+        keysecondary: [],
+        constant: true,
+        disabled: false,
+        order_value: 100,
+      },
+    ],
+  },
+]
 const demo = {
   switchChat(id: string | null) {
     chat = id
@@ -160,6 +179,12 @@ startBackend({
   },
   chat: { getMessages: async (id: string) => turns[id] },
   characters: {
+    update: async (_id: string, input: any) => {
+      if (Array.isArray(input.world_book_ids)) {
+        cardBookIds.splice(0, cardBookIds.length, ...input.world_book_ids)
+      }
+      return { id: _id, world_book_ids: [...cardBookIds] }
+    },
     get: async () => ({
       name: 'Mara',
       description: 'A ferrymaker',
@@ -170,7 +195,7 @@ startBackend({
       alternate_greetings: ['She rings the cracked iron bell twice across the fog.'],
       creator_notes: 'Set in a quiet river valley after a dam collapse.',
       tags: ['folk-fantasy', 'river-vale'],
-      world_book_ids: ['attached-lore'],
+      world_book_ids: [...cardBookIds],
     }),
   },
   connections: {
@@ -180,31 +205,17 @@ startBackend({
   },
   world_books: {
     getGlobal: async () => [],
-    get: async (id: string) =>
-      id === 'attached-lore' ? { id, name: 'Vale Lorebook', description: 'Attached lore' } : null,
+    get: async (id: string) => books.find((b) => b.id === id) ?? null,
     create: async (input: any) => {
       const book = { id: uuid(), name: input.name, description: input.description || '', entries: [] }
       books.push(book)
       return book
     },
     entries: {
-      list: async (bookId: string) =>
-        bookId === 'attached-lore'
-          ? {
-              data: [
-                {
-                  id: 'wb-demo-1',
-                  comment: 'The Old Bell',
-                  content: 'The bell once hung above the glass dam before the flood.',
-                  key: ['bell', 'flood'],
-                  keysecondary: [],
-                  constant: true,
-                  disabled: false,
-                },
-              ],
-              total: 1,
-            }
-          : { data: [], total: 0 },
+      list: async (bookId: string) => {
+        const list = books.find((b) => b.id === bookId)?.entries ?? []
+        return { data: list, total: list.length }
+      },
       create: async (bookId: string, input: any) => {
         const entry = { id: uuid(), ...input }
         books.find((b) => b.id === bookId)?.entries.push(entry)

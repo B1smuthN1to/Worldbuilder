@@ -607,7 +607,7 @@ var sparks = {
 // src/world.ts
 var categories = ["history", "characters", "groups"];
 var names = { history: "History", characters: "Characters", groups: "Groups" };
-var reasoningModes = ["inherit", "off", "low", "medium", "high"];
+var reasoningModes = ["inherit", "off", "low", "medium", "high", "xhigh", "max"];
 function check(ok, message) {
   if (!ok)
     throw new Error(message);
@@ -857,22 +857,26 @@ function Card({
   open,
   weave,
   duplicate,
-  forceExpand,
-  jump
+  focusSeq,
+  jump,
+  clearFocus
 }) {
-  const [expanded, expand] = d2(forceExpand);
+  const [expanded, expand] = d2(focusSeq !== null);
   const cardRef = A2(null);
+  const readBtnRef = A2(null);
   h2(() => {
-    if (forceExpand) {
+    if (focusSeq !== null) {
       expand(true);
-      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      cardRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+      readBtnRef.current?.focus({ preventScroll: true });
     }
-  }, [forceExpand]);
+  }, [focusSeq]);
   const segments = expanded ? findSegments(e, all) : null;
   const backlinks = expanded ? findBacklinks(e, all) : [];
   return /* @__PURE__ */ u3("article", {
     ref: cardRef,
-    class: `${e.category} ${e.enabled ? "" : "muted"} ${forceExpand ? "focused" : ""}`,
+    class: `${e.category} ${e.enabled ? "" : "muted"} ${focusSeq !== null ? "focused" : ""}`,
     children: [
       /* @__PURE__ */ u3("div", {
         class: "row card-top",
@@ -893,12 +897,15 @@ function Card({
             click: () => open("editor", e),
             disabled: busy
           }, undefined, false, undefined, this),
-          /* @__PURE__ */ u3(IconButton, {
-            name: "context",
-            active: e.inGeneration,
-            title: e.inGeneration ? `Exclude ${e.title} from lore generation` : `Include ${e.title} in lore generation`,
-            disabled: busy,
-            click: () => run({ type: "save", id: e.id, entry: { ...e, inGeneration: !e.inGeneration } })
+          /* @__PURE__ */ u3("span", {
+            class: "gen-icon",
+            children: /* @__PURE__ */ u3(IconButton, {
+              name: "context",
+              active: e.inGeneration,
+              title: e.inGeneration ? `Exclude ${e.title} from lore generation` : `Include ${e.title} in lore generation`,
+              disabled: busy,
+              click: () => run({ type: "save", id: e.id, entry: { ...e, inGeneration: !e.inGeneration } })
+            }, undefined, false, undefined, this)
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3(IconButton, {
             name: "pin",
@@ -919,10 +926,16 @@ function Card({
         class: "read-wrap",
         children: [
           /* @__PURE__ */ u3("button", {
+            ref: readBtnRef,
             class: "read",
             type: "button",
             "aria-expanded": expanded,
-            onClick: () => expand(!expanded),
+            onClick: () => {
+              const next = !expanded;
+              expand(next);
+              if (!next && focusSeq !== null)
+                clearFocus();
+            },
             children: [
               /* @__PURE__ */ u3("span", {
                 class: "title",
@@ -1072,10 +1085,16 @@ function Library({
   pick,
   query,
   search,
-  focusId,
-  focusEntry
+  focusTarget,
+  focusEntry,
+  clearFocus
 }) {
   const [searching, show] = d2(!!query);
+  const searchRef = A2(null);
+  h2(() => {
+    if (searching)
+      searchRef.current?.focus();
+  }, [searching]);
   const [status, setStatus] = d2("all");
   const [timeline, setTimeline] = d2(false);
   const [bulkOpen, setBulkOpen] = d2(false);
@@ -1238,10 +1257,7 @@ function Library({
         type: "search",
         placeholder: "Search titles, lore, eras or keywords…",
         value: query,
-        ref: (el) => {
-          if (el && !el.value)
-            el.focus();
-        },
+        ref: searchRef,
         onInput: (e) => search(e.currentTarget.value)
       }, undefined, false, undefined, this),
       /* @__PURE__ */ u3("nav", {
@@ -1363,8 +1379,9 @@ function Library({
                 weave,
                 duplicate,
                 busy,
-                forceExpand: focusId === e.id,
-                jump
+                focusSeq: focusTarget?.id === e.id ? focusTarget.seq : null,
+                jump,
+                clearFocus
               }, e.id, false, undefined, this))
             }, undefined, false, undefined, this)
           ]
@@ -1379,8 +1396,9 @@ function Library({
           weave,
           duplicate,
           busy,
-          forceExpand: focusId === e.id,
-          jump
+          focusSeq: focusTarget?.id === e.id ? focusTarget.seq : null,
+          jump,
+          clearFocus
         }, e.id, false, undefined, this))
       }, undefined, false, undefined, this),
       !matching.length && /* @__PURE__ */ u3("section", {
@@ -1424,12 +1442,19 @@ var examples = {
   skip: "The gates have reopened. How did the blockade change the market?",
   capture: "Focus on the ferryman’s family and the toll rules we just established."
 };
+var singularCategory = {
+  history: "history entry",
+  characters: "character",
+  groups: "group"
+};
 var reasoningLabels = {
-  inherit: "Inherit",
+  inherit: "Inherit (connection default)",
   off: "Off",
   low: "Low",
   medium: "Medium",
-  high: "High"
+  high: "High",
+  xhigh: "Extra high (xhigh)",
+  max: "Max"
 };
 var tokenPresets = [
   { value: 0, label: "Auto" },
@@ -1443,7 +1468,17 @@ function clampInt(raw, fallback, min, max) {
     return fallback;
   return Math.max(min, Math.min(max, n));
 }
-function Generator({ data, seed, clearSeed, connections, models, busy, generate, cancel }) {
+function Generator({
+  data,
+  seed,
+  clearSeed,
+  connections,
+  models,
+  busy,
+  generate,
+  cancel,
+  saveAuthor
+}) {
   const [b, set] = d2(() => ({
     ...data.world.author,
     moment: seed ? "scene" : data.suggestion?.kind ?? (data.world.entries.length ? "scene" : "opening"),
@@ -1465,6 +1500,29 @@ function Generator({ data, seed, clearSeed, connections, models, busy, generate,
   const [modelIssue, setModelIssue] = d2("");
   const [sparkOffset, setSparkOffset] = d2(0);
   const [maxTokensText, setMaxTokensText] = d2(() => String(data.world.author.maxTokens));
+  const [presetDraft, setPresetDraft] = d2(() => data.world.customPreset || preset);
+  const saveTimer = A2();
+  const pendingPatch = A2({});
+  const saveAuthorRef = A2(saveAuthor);
+  saveAuthorRef.current = saveAuthor;
+  function flushAuthor() {
+    clearTimeout(saveTimer.current);
+    const merged = pendingPatch.current;
+    if (!Object.keys(merged).length)
+      return;
+    pendingPatch.current = {};
+    saveAuthorRef.current(merged);
+  }
+  function persistAuthor(next, debounce = false) {
+    pendingPatch.current = { ...pendingPatch.current, ...next };
+    clearTimeout(saveTimer.current);
+    if (debounce) {
+      saveTimer.current = setTimeout(flushAuthor, 320);
+    } else {
+      flushAuthor();
+    }
+  }
+  h2(() => () => flushAuthor(), []);
   const connection = profiles?.find((p) => p.id === b.connection);
   const includedCount = data.world.entries.filter((e) => e.inGeneration).length;
   h2(() => {
@@ -1474,8 +1532,14 @@ function Generator({ data, seed, clearSeed, connections, models, busy, generate,
       if (!live)
         return;
       setProfiles(rows);
-      if (!b.connection)
-        patch({ connection: (rows.find((r) => r.active) ?? rows[0])?.id ?? "" });
+      const fallback = (rows.find((r) => r.active) ?? rows[0])?.id ?? "";
+      if (!b.connection && fallback) {
+        patch({ connection: fallback });
+        persistAuthor({ connection: fallback });
+      } else if (b.connection && rows.length && !rows.some((r) => r.id === b.connection) && fallback) {
+        patch({ connection: fallback, model: "" });
+        persistAuthor({ connection: fallback, model: "" });
+      }
       if (!rows.length)
         setIssue("Save an LLM connection in Lumiverse, then refresh here.");
     }).catch(() => {
@@ -1510,16 +1574,22 @@ function Generator({ data, seed, clearSeed, connections, models, busy, generate,
   const effective = b.model.trim() || connection?.model;
   const momentSparks = sparks[b.moment];
   const visibleSparks = [0, 1, 2].map((i) => momentSparks[(sparkOffset + i) % momentSparks.length]);
-  const tokenError = b.maxTokens !== 0 && (b.maxTokens < 256 || b.maxTokens > 65536);
+  const trimmedTokens = maxTokensText.trim();
+  const parsedTokens = trimmedTokens === "" ? 0 : Number(trimmedTokens);
+  const tokenError = trimmedTokens !== "" && (!Number.isInteger(parsedTokens) || parsedTokens < 0 || parsedTokens > 0 && (parsedTokens < 256 || parsedTokens > 65536));
   function applySpark(text) {
     patch({ focus: b.focus.trim() ? `${b.focus.trim()}
 ${text}` : text });
   }
   return /* @__PURE__ */ u3("form", {
+    noValidate: true,
     onSubmit: (e) => {
       e.preventDefault();
-      if (connection && effective && total && !tokenError && !busy)
-        generate(b);
+      if (connection && effective && total && !tokenError && !busy) {
+        clearTimeout(saveTimer.current);
+        pendingPatch.current = {};
+        generate({ ...b, maxTokens: parsedTokens });
+      }
     },
     children: [
       /* @__PURE__ */ u3("fieldset", {
@@ -1546,7 +1616,7 @@ ${text}` : text });
                     class: "hint",
                     children: [
                       "New entries will anchor to this ",
-                      seed.category.slice(0, -1) || "entry",
+                      singularCategory[seed.category],
                       "."
                     ]
                   }, undefined, true, undefined, this)
@@ -1594,8 +1664,10 @@ ${text}` : text });
                     required: true,
                     value: connection?.id ?? "",
                     onChange: (e) => {
+                      const nextConn = e.currentTarget.value;
                       setBrowse(false);
-                      patch({ connection: e.currentTarget.value, model: "" });
+                      patch({ connection: nextConn, model: "" });
+                      persistAuthor({ connection: nextConn, model: "" });
                     },
                     children: [
                       !connection && /* @__PURE__ */ u3("option", {
@@ -1640,7 +1712,11 @@ ${text}` : text });
                       }, undefined, false, undefined, this) : /* @__PURE__ */ u3("select", {
                         "aria-label": "Available models",
                         value: choices?.some((m) => m.id === b.model) ? b.model : "",
-                        onChange: (e) => patch({ model: e.currentTarget.value }),
+                        onChange: (e) => {
+                          const nextModel = e.currentTarget.value;
+                          patch({ model: nextModel });
+                          persistAuthor({ model: nextModel });
+                        },
                         children: [
                           /* @__PURE__ */ u3("option", {
                             value: "",
@@ -1660,12 +1736,20 @@ ${text}` : text });
                             value: b.model,
                             placeholder: connection.model || "Enter a model ID",
                             maxLength: 300,
-                            onInput: (e) => patch({ model: e.currentTarget.value })
+                            onInput: (e) => {
+                              const nextModel = e.currentTarget.value;
+                              patch({ model: nextModel });
+                              persistAuthor({ model: nextModel }, true);
+                            },
+                            onBlur: flushAuthor
                           }, undefined, false, undefined, this),
                           b.model && /* @__PURE__ */ u3(IconButton, {
                             name: "close",
                             title: "Use saved model",
-                            click: () => patch({ model: "" })
+                            click: () => {
+                              patch({ model: "" });
+                              persistAuthor({ model: "" });
+                            }
                           }, undefined, false, undefined, this)
                         ]
                       }, undefined, true, undefined, this),
@@ -1682,23 +1766,25 @@ ${text}` : text });
                   /* @__PURE__ */ u3("div", {
                     children: [
                       /* @__PURE__ */ u3("label", {
-                        children: "Thinking effort"
-                      }, undefined, false, undefined, this),
-                      /* @__PURE__ */ u3("div", {
-                        class: "pills",
-                        role: "group",
-                        "aria-label": "Thinking effort",
-                        children: reasoningModes.map((mode) => /* @__PURE__ */ u3("button", {
-                          type: "button",
-                          class: "pill",
-                          "aria-pressed": b.reasoning === mode,
-                          onClick: () => patch({ reasoning: mode }),
-                          children: reasoningLabels[mode]
-                        }, undefined, false, undefined, this))
-                      }, undefined, false, undefined, this),
+                        children: [
+                          "Thinking effort",
+                          /* @__PURE__ */ u3("select", {
+                            value: b.reasoning,
+                            onChange: (e) => {
+                              const nextReasoning = e.currentTarget.value;
+                              patch({ reasoning: nextReasoning });
+                              persistAuthor({ reasoning: nextReasoning });
+                            },
+                            children: reasoningModes.map((mode) => /* @__PURE__ */ u3("option", {
+                              value: mode,
+                              children: reasoningLabels[mode]
+                            }, undefined, false, undefined, this))
+                          }, undefined, false, undefined, this)
+                        ]
+                      }, undefined, true, undefined, this),
                       /* @__PURE__ */ u3("p", {
                         class: "hint",
-                        children: "Inherit uses your Lumiverse connection setting. Set Off for faster, direct JSON output."
+                        children: "Inherit uses your Lumiverse connection setting. Choose Off for faster JSON, or up to xhigh / max for deeper contemplation."
                       }, undefined, false, undefined, this)
                     ]
                   }, undefined, true, undefined, this)
@@ -1810,7 +1896,11 @@ ${text}` : text });
                       "Creative freedom",
                       /* @__PURE__ */ u3("select", {
                         value: b.freedom,
-                        onChange: (e) => patch({ freedom: e.currentTarget.value }),
+                        onChange: (e) => {
+                          const val = e.currentTarget.value;
+                          patch({ freedom: val });
+                          persistAuthor({ freedom: val }, true);
+                        },
                         children: [
                           /* @__PURE__ */ u3("option", {
                             value: "close",
@@ -1866,7 +1956,10 @@ ${text}` : text });
                 title: "Include new entries in future generation",
                 description: "Turn off to keep newly generated facts out of future lore-generation context",
                 checked: b.newInGeneration,
-                change: (newInGeneration) => patch({ newInGeneration })
+                change: (newInGeneration) => {
+                  patch({ newInGeneration });
+                  persistAuthor({ newInGeneration }, true);
+                }
               }, undefined, false, undefined, this),
               !total && /* @__PURE__ */ u3("p", {
                 class: "warning",
@@ -1884,31 +1977,51 @@ ${text}` : text });
                 title: "Include existing world lore",
                 description: data.world.entries.length ? `${includedCount} of ${data.world.entries.length} entries marked for generation` : "Send saved entries marked for generation",
                 checked: b.includeLore,
-                change: (includeLore) => patch({ includeLore })
+                change: (includeLore) => {
+                  patch({ includeLore });
+                  persistAuthor({ includeLore }, true);
+                }
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(Row, {
                 title: "Recent chat",
                 description: `Up to ${b.contextTurns} visible turns (${b.turnChars} chars each)`,
                 checked: b.recent,
-                change: (recent) => patch({ recent })
+                change: (recent) => {
+                  patch({ recent });
+                  persistAuthor({ recent }, true);
+                }
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(Row, {
                 title: "Main character card",
                 description: `Name, description, personality and scenario (up to ${b.cardChars} chars)`,
                 checked: b.character,
-                change: (character) => patch({ character })
+                change: (character) => {
+                  patch({ character });
+                  persistAuthor({ character }, true);
+                }
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(Row, {
                 title: "Card greeting, examples & tags",
                 description: `First & alternate greetings, example dialogue, creator notes and tags (up to ${b.cardExtrasChars} chars)`,
                 checked: b.cardExtras,
-                change: (cardExtras) => patch({ cardExtras })
+                change: (cardExtras) => {
+                  patch({ cardExtras });
+                  persistAuthor({ cardExtras }, true);
+                }
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3(Row, {
                 title: "Lumiverse World Books",
                 description: `Character-attached and globally active lorebooks (up to ${b.worldBookBudget} chars)`,
                 checked: b.worldBooks,
-                change: (worldBooks) => patch({ worldBooks })
+                change: (worldBooks) => {
+                  patch({ worldBooks });
+                  persistAuthor({ worldBooks }, true);
+                }
+              }, undefined, false, undefined, this),
+              tokenError && /* @__PURE__ */ u3("p", {
+                class: "warning",
+                role: "alert",
+                children: "Max output tokens must be 0 (Auto) or an integer from 256 to 65,536."
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3("details", {
                 children: [
@@ -1931,10 +2044,11 @@ ${text}` : text });
                             children: tokenPresets.map((opt) => /* @__PURE__ */ u3("button", {
                               type: "button",
                               class: "pill",
-                              "aria-pressed": b.maxTokens === opt.value,
+                              "aria-pressed": !tokenError && b.maxTokens === opt.value,
                               onClick: () => {
                                 setMaxTokensText(String(opt.value));
                                 patch({ maxTokens: opt.value });
+                                persistAuthor({ maxTokens: opt.value }, true);
                               },
                               children: opt.label
                             }, undefined, false, undefined, this))
@@ -1944,18 +2058,21 @@ ${text}` : text });
                             type: "number",
                             min: 0,
                             max: 65536,
-                            step: 256,
+                            step: 1,
                             value: maxTokensText,
                             onInput: (e) => {
                               const raw = e.currentTarget.value;
                               setMaxTokensText(raw);
                               if (raw.trim() === "") {
                                 patch({ maxTokens: 0 });
+                                persistAuthor({ maxTokens: 0 }, true);
                                 return;
                               }
-                              const n = Number.parseInt(raw, 10);
-                              if (!Number.isNaN(n))
-                                patch({ maxTokens: Math.max(0, Math.min(65536, n)) });
+                              const n = Number(raw.trim());
+                              if (Number.isInteger(n) && (n === 0 || n >= 256 && n <= 65536)) {
+                                patch({ maxTokens: n });
+                                persistAuthor({ maxTokens: n }, true);
+                              }
                             },
                             onBlur: () => {
                               if (maxTokensText.trim() === "")
@@ -1964,11 +2081,7 @@ ${text}` : text });
                           }, undefined, false, undefined, this),
                           /* @__PURE__ */ u3("p", {
                             class: "hint",
-                            children: "0 = Auto (8,192+ with reasoning headroom). Custom values accept 256–65,536."
-                          }, undefined, false, undefined, this),
-                          tokenError && /* @__PURE__ */ u3("p", {
-                            class: "warning",
-                            children: "Use 0 for Auto, or between 256 and 65,536 tokens."
+                            children: "0 = Auto (8,192+ with reasoning headroom). Custom values accept any integer from 256 to 65,536."
                           }, undefined, false, undefined, this)
                         ]
                       }, undefined, true, undefined, this),
@@ -1982,8 +2095,13 @@ ${text}` : text });
                                 type: "number",
                                 min: 1,
                                 max: 40,
+                                step: 1,
                                 value: b.contextTurns,
-                                onChange: (e) => patch({ contextTurns: clampInt(e.currentTarget.value, b.contextTurns, 1, 40) })
+                                onChange: (e) => {
+                                  const next = clampInt(e.currentTarget.value, b.contextTurns, 1, 40);
+                                  patch({ contextTurns: next });
+                                  persistAuthor({ contextTurns: next }, true);
+                                }
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this),
@@ -1994,9 +2112,13 @@ ${text}` : text });
                                 type: "number",
                                 min: 200,
                                 max: 6000,
-                                step: 100,
+                                step: 1,
                                 value: b.turnChars,
-                                onChange: (e) => patch({ turnChars: clampInt(e.currentTarget.value, b.turnChars, 200, 6000) })
+                                onChange: (e) => {
+                                  const next = clampInt(e.currentTarget.value, b.turnChars, 200, 6000);
+                                  patch({ turnChars: next });
+                                  persistAuthor({ turnChars: next }, true);
+                                }
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this),
@@ -2007,9 +2129,13 @@ ${text}` : text });
                                 type: "number",
                                 min: 0,
                                 max: 64000,
-                                step: 1000,
+                                step: 1,
                                 value: b.loreBudget,
-                                onChange: (e) => patch({ loreBudget: clampInt(e.currentTarget.value, b.loreBudget, 0, 64000) })
+                                onChange: (e) => {
+                                  const next = clampInt(e.currentTarget.value, b.loreBudget, 0, 64000);
+                                  patch({ loreBudget: next });
+                                  persistAuthor({ loreBudget: next }, true);
+                                }
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this),
@@ -2020,9 +2146,13 @@ ${text}` : text });
                                 type: "number",
                                 min: 500,
                                 max: 16000,
-                                step: 500,
+                                step: 1,
                                 value: b.cardChars,
-                                onChange: (e) => patch({ cardChars: clampInt(e.currentTarget.value, b.cardChars, 500, 16000) })
+                                onChange: (e) => {
+                                  const next = clampInt(e.currentTarget.value, b.cardChars, 500, 16000);
+                                  patch({ cardChars: next });
+                                  persistAuthor({ cardChars: next }, true);
+                                }
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this),
@@ -2033,11 +2163,13 @@ ${text}` : text });
                                 type: "number",
                                 min: 500,
                                 max: 16000,
-                                step: 500,
+                                step: 1,
                                 value: b.cardExtrasChars,
-                                onChange: (e) => patch({
-                                  cardExtrasChars: clampInt(e.currentTarget.value, b.cardExtrasChars, 500, 16000)
-                                })
+                                onChange: (e) => {
+                                  const next = clampInt(e.currentTarget.value, b.cardExtrasChars, 500, 16000);
+                                  patch({ cardExtrasChars: next });
+                                  persistAuthor({ cardExtrasChars: next }, true);
+                                }
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this),
@@ -2048,9 +2180,13 @@ ${text}` : text });
                                 type: "number",
                                 min: 0,
                                 max: 64000,
-                                step: 1000,
+                                step: 1,
                                 value: b.worldBookBudget,
-                                onChange: (e) => patch({ worldBookBudget: clampInt(e.currentTarget.value, b.worldBookBudget, 0, 64000) })
+                                onChange: (e) => {
+                                  const next = clampInt(e.currentTarget.value, b.worldBookBudget, 0, 64000);
+                                  patch({ worldBookBudget: next });
+                                  persistAuthor({ worldBookBudget: next }, true);
+                                }
                               }, undefined, false, undefined, this)
                             ]
                           }, undefined, true, undefined, this)
@@ -2072,9 +2208,10 @@ ${text}` : text });
                         "aria-label": "Custom writing preset",
                         rows: 7,
                         maxLength: 8000,
-                        value: b.customPreset || preset,
+                        value: presetDraft,
                         onInput: (e) => {
                           const val = e.currentTarget.value;
+                          setPresetDraft(val);
                           patch({ customPreset: val.trim() === preset.trim() ? "" : val });
                         }
                       }, undefined, false, undefined, this),
@@ -2085,10 +2222,13 @@ ${text}` : text });
                             class: "hint grow",
                             children: b.customPreset.trim() ? "Using custom preset for this chat." : "Using built-in living-history preset."
                           }, undefined, false, undefined, this),
-                          b.customPreset.trim() && /* @__PURE__ */ u3("button", {
+                          presetDraft.trim() !== preset.trim() && /* @__PURE__ */ u3("button", {
                             type: "button",
                             class: "link",
-                            onClick: () => patch({ customPreset: "" }),
+                            onClick: () => {
+                              setPresetDraft(preset);
+                              patch({ customPreset: "" });
+                            },
                             children: "Reset to default"
                           }, undefined, false, undefined, this)
                         ]
@@ -2132,7 +2272,7 @@ ${text}` : text });
               class: "hint",
               children: [
                 effective ? `${effective} · ` : "",
-                b.maxTokens > 0 ? `${b.maxTokens.toLocaleString()} max tok · ` : "",
+                !tokenError && parsedTokens > 0 ? `${parsedTokens.toLocaleString()} max tok · ` : "",
                 "New entries enter chat immediately."
               ]
             }, undefined, true, undefined, this),
@@ -2376,9 +2516,15 @@ function Settings({
   const { prefs, entries } = data.world;
   const [fileError, setError] = d2("");
   const [pending, setPending] = d2();
+  const hasAttached = data.attachedBooks.length > 0;
+  const [bookMode, setBookMode] = d2(hasAttached ? "append" : "create");
+  const [targetBookId, setTargetBookId] = d2(data.attachedBooks[0]?.id ?? "");
+  const [attachToCard, setAttachToCard] = d2(Boolean(data.characterName));
   const [bookName, setBookName] = d2(`Worldbuilder · ${data.name}`);
   const [includeDisabled, setIncludeDisabled] = d2(false);
   const [bookResult, setBookResult] = d2();
+  const effectiveBookMode = bookMode === "append" && hasAttached ? "append" : "create";
+  const effectiveTargetId = data.attachedBooks.some((b) => b.id === targetBookId) ? targetBookId : data.attachedBooks[0]?.id ?? "";
   const update = (change) => run({ type: "preferences", prefs: { ...prefs, ...change } });
   async function load(file) {
     if (!file)
@@ -2512,16 +2658,110 @@ function Settings({
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3("p", {
             class: "hint",
-            children: "Create a reusable native World Book from this chat’s lore so you can attach it to characters or other chats."
-          }, undefined, false, undefined, this),
-          /* @__PURE__ */ u3("label", {
             children: [
-              "World Book name",
-              /* @__PURE__ */ u3("input", {
-                value: bookName,
-                maxLength: 120,
-                onInput: (e) => setBookName(e.currentTarget.value),
-                placeholder: "Worldbuilder · My World"
+              "Compile this chat’s lore into a Lumiverse World Book—either adding onto an existing lorebook attached to ",
+              data.characterName || "this character",
+              " or creating a new one."
+            ]
+          }, undefined, true, undefined, this),
+          /* @__PURE__ */ u3("div", {
+            class: "options grid-2",
+            role: "group",
+            "aria-label": "World Book destination",
+            children: [
+              /* @__PURE__ */ u3("button", {
+                type: "button",
+                "aria-pressed": effectiveBookMode === "append",
+                disabled: !hasAttached,
+                onClick: () => {
+                  setBookMode("append");
+                  setBookResult(undefined);
+                },
+                children: [
+                  /* @__PURE__ */ u3(Icon, {
+                    name: "link"
+                  }, undefined, false, undefined, this),
+                  "Add to card’s book"
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("button", {
+                type: "button",
+                "aria-pressed": effectiveBookMode === "create",
+                onClick: () => {
+                  setBookMode("create");
+                  setBookResult(undefined);
+                },
+                children: [
+                  /* @__PURE__ */ u3(Icon, {
+                    name: "add"
+                  }, undefined, false, undefined, this),
+                  "Create new book"
+                ]
+              }, undefined, true, undefined, this)
+            ]
+          }, undefined, true, undefined, this),
+          effectiveBookMode === "append" ? /* @__PURE__ */ u3("div", {
+            children: [
+              /* @__PURE__ */ u3("label", {
+                children: [
+                  "Attached World Book",
+                  /* @__PURE__ */ u3("select", {
+                    value: effectiveTargetId,
+                    onChange: (e) => {
+                      setTargetBookId(e.currentTarget.value);
+                      setBookResult(undefined);
+                    },
+                    children: data.attachedBooks.map((book) => /* @__PURE__ */ u3("option", {
+                      value: book.id,
+                      children: book.name
+                    }, undefined, false, undefined, this))
+                  }, undefined, false, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
+              /* @__PURE__ */ u3("p", {
+                class: "hint",
+                children: "Entries already in that World Book are skipped to avoid duplicates."
+              }, undefined, false, undefined, this)
+            ]
+          }, undefined, true, undefined, this) : /* @__PURE__ */ u3(S, {
+            children: [
+              data.booksWarning ? /* @__PURE__ */ u3("p", {
+                class: "warning",
+                role: "alert",
+                children: data.booksWarning
+              }, undefined, false, undefined, this) : !hasAttached && data.characterName ? /* @__PURE__ */ u3("p", {
+                class: "hint",
+                children: [
+                  "No World Books are attached to ",
+                  data.characterName,
+                  " yet."
+                ]
+              }, undefined, true, undefined, this) : !data.characterName ? /* @__PURE__ */ u3("p", {
+                class: "hint",
+                children: "No character card is linked to this chat, so World Books will be created standalone."
+              }, undefined, false, undefined, this) : null,
+              /* @__PURE__ */ u3("label", {
+                children: [
+                  "New World Book name",
+                  /* @__PURE__ */ u3("input", {
+                    value: bookName,
+                    maxLength: 120,
+                    onInput: (e) => {
+                      setBookName(e.currentTarget.value);
+                      setBookResult(undefined);
+                    },
+                    placeholder: "Worldbuilder · My World"
+                  }, undefined, false, undefined, this)
+                ]
+              }, undefined, true, undefined, this),
+              data.characterName && /* @__PURE__ */ u3(Row, {
+                title: `Attach to ${data.characterName}`,
+                description: "Link the new World Book directly to this character card",
+                checked: attachToCard,
+                change: (v) => {
+                  setAttachToCard(v);
+                  setBookResult(undefined);
+                }
               }, undefined, false, undefined, this)
             ]
           }, undefined, true, undefined, this),
@@ -2529,41 +2769,50 @@ function Settings({
             title: "Include disabled entries",
             description: "Export disabled records as disabled World Book entries",
             checked: includeDisabled,
-            change: setIncludeDisabled
+            change: (v) => {
+              setIncludeDisabled(v);
+              setBookResult(undefined);
+            }
           }, undefined, false, undefined, this),
           /* @__PURE__ */ u3("button", {
             type: "button",
             class: "secondary full",
-            disabled: !exportableCount,
+            disabled: !exportableCount || effectiveBookMode === "append" && !effectiveTargetId,
             onClick: async () => {
               setBookResult(undefined);
-              const res = await exportBook(bookName, includeDisabled);
-              if (res)
+              const res = await exportBook({
+                mode: effectiveBookMode,
+                name: bookName,
+                targetBookId: effectiveBookMode === "append" ? effectiveTargetId : undefined,
+                attachToCard: effectiveBookMode === "create" ? attachToCard : undefined,
+                includeDisabled
+              });
+              if (res) {
                 setBookResult(res);
+                if (res.mode === "create" && res.attached)
+                  setTargetBookId(res.id);
+              }
             },
             children: [
               /* @__PURE__ */ u3(Icon, {
                 name: "book"
               }, undefined, false, undefined, this),
-              " Save ",
-              exportableCount,
               " ",
-              exportableCount === 1 ? "entry" : "entries",
-              " as World Book"
+              effectiveBookMode === "append" ? `Add ${exportableCount} ${exportableCount === 1 ? "entry" : "entries"} to World Book` : `Create World Book (${exportableCount} ${exportableCount === 1 ? "entry" : "entries"})`
             ]
           }, undefined, true, undefined, this),
-          bookResult && /* @__PURE__ */ u3("p", {
-            class: "notice",
-            role: "status",
+          bookResult && /* @__PURE__ */ u3(S, {
             children: [
-              "Saved “",
-              bookResult.name,
-              "” with ",
-              bookResult.count,
-              " ",
-              bookResult.count === 1 ? "entry" : "entries",
-              " ",
-              "in Lumiverse World Books."
+              /* @__PURE__ */ u3("p", {
+                class: "notice",
+                role: "status",
+                children: bookResult.mode === "append" ? `Added ${bookResult.count} ${bookResult.count === 1 ? "entry" : "entries"} to “${bookResult.name}”${bookResult.skipped ? ` (${bookResult.skipped} duplicate${bookResult.skipped === 1 ? "" : "s"} skipped)` : ""}.` : `Created “${bookResult.name}” with ${bookResult.count} ${bookResult.count === 1 ? "entry" : "entries"}${bookResult.attached && data.characterName ? ` and attached it to ${data.characterName}` : ""}.`
+              }, undefined, false, undefined, this),
+              bookResult.attachWarning && /* @__PURE__ */ u3("p", {
+                class: "warning",
+                role: "alert",
+                children: bookResult.attachWarning
+              }, undefined, false, undefined, this)
             ]
           }, undefined, true, undefined, this)
         ]
@@ -2670,13 +2919,15 @@ function App({
   const [editing, edit] = d2();
   const [initialDraft, setInitialDraft] = d2();
   const [seed, setSeed] = d2();
-  const [focusId, setFocusId] = d2(null);
+  const [focusTarget, setFocusTarget] = d2(null);
   const [filter, pick] = d2("all");
   const [query, search] = d2("");
   const [busy, setBusy] = d2(false);
   const [reload, reset] = d2(0);
   const main = A2(null);
   const title = A2(null);
+  const homeTitle = A2(null);
+  const prevPage = A2("library");
   const ticket = A2(0);
   const alive = A2(true);
   const refreshAfterWrite = A2(false);
@@ -2688,7 +2939,16 @@ function App({
     main.current?.scrollTo(0, 0);
     if (page !== "library")
       title.current?.focus();
-  }, [page, error]);
+    else if (prevPage.current !== "library")
+      homeTitle.current?.focus();
+    prevPage.current = page;
+  }, [page]);
+  _2(() => {
+    if (error) {
+      scrollTop();
+      main.current?.scrollTo(0, 0);
+    }
+  }, [error]);
   function show(s) {
     setData(s);
     indicate(s.suggestion);
@@ -2717,6 +2977,7 @@ function App({
     setPage(next);
     edit(entry);
     setInitialDraft(undefined);
+    setFocusTarget(null);
     if (next !== "generator")
       setSeed(undefined);
     setError("");
@@ -2767,7 +3028,7 @@ function App({
           batch: action.type === "generate" ? next.world.entries[0].batch : undefined
         });
       } else if (action.type === "reroll") {
-        setFocusId(action.id);
+        setFocusTarget((prev) => ({ id: action.id, seq: (prev?.seq ?? 0) + 1 }));
         setNotice({
           message: "Entry rerolled.",
           restore: result.previous
@@ -2797,28 +3058,42 @@ function App({
       }
     }
   }
-  async function exportBook(name, includeDisabled) {
+  function saveAuthor(patch) {
+    if (!chat)
+      return;
+    ticket.current++;
+    setData((prev) => prev ? { ...prev, world: { ...prev.world, author: { ...prev.world.author, ...patch } } } : prev);
+    send(chat, { type: "saveAuthor", author: patch }).catch(() => {});
+  }
+  async function exportBook(options) {
     if (busy || !chat || !data)
       return;
+    ticket.current++;
     setBusy(true);
     setError("");
     try {
       const result = await send(chat, {
         type: "exportBook",
-        name,
-        includeDisabled,
+        ...options,
         revision: data.world.revision
       });
       if (!alive.current || !("book" in result))
         return;
+      if (result.refreshed)
+        show(result.refreshed);
       return result.book;
     } catch (e) {
       if (alive.current)
         setError(e.message);
       return;
     } finally {
-      if (alive.current)
+      if (alive.current) {
         setBusy(false);
+        if (refreshAfterWrite.current) {
+          refreshAfterWrite.current = false;
+          reset((v) => v + 1);
+        }
+      }
     }
   }
   const home = page === "library";
@@ -2833,6 +3108,8 @@ function App({
             children: [
               /* @__PURE__ */ u3("h1", {
                 class: "grow",
+                tabIndex: -1,
+                ref: homeTitle,
                 children: "Worldbuilder"
               }, undefined, false, undefined, this),
               /* @__PURE__ */ u3("div", {
@@ -2970,8 +3247,9 @@ function App({
             pick,
             query,
             search,
-            focusId,
-            focusEntry: setFocusId
+            focusTarget,
+            focusEntry: (id) => setFocusTarget((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 })),
+            clearFocus: () => setFocusTarget(null)
           }, undefined, false, undefined, this) : page === "editor" ? /* @__PURE__ */ u3(Editor, {
             entry: editing,
             initial: initialDraft,
@@ -2991,11 +3269,12 @@ function App({
             clearSeed: () => setSeed(undefined),
             generate: (brief) => run({ type: "generate", brief }),
             cancel: () => cancel(chat),
+            saveAuthor,
             models: async (connection) => {
               const r = await send(chat, { type: "models", connection });
               return "models" in r ? r.models : [];
             }
-          }, seed?.id ?? "gen", false, undefined, this)
+          }, undefined, false, undefined, this)
         ]
       }, undefined, true, undefined, this)
     ]
@@ -3005,8 +3284,8 @@ function App({
 // src/ui/style.css
 var style_default = `:host {
   color-scheme: light;
-  --ink:#293d34; --body:#59594f; --muted:#706c60; --line:#ded7c8; --line-soft:#ebe5d9; --paper:#f8f4eb; --card:#fffdf7; --card-muted:#f4f1e9;
-  --field:#ffffff; --field-border:#d4ccbb; --placeholder:#807969; --secondary-border:#ccc5b4; --hover:#ebe7dc; --hover-card:#c8beab;
+  --ink:#293d34; --body:#4f4f46; --muted:#5e5a4f; --line:#ded7c8; --line-soft:#ebe5d9; --paper:#f8f4eb; --card:#fffdf7; --card-muted:#f4f1e9;
+  --field:#ffffff; --field-border:#d4ccbb; --placeholder:#706a5c; --secondary-border:#ccc5b4; --hover:#ebe7dc; --hover-card:#c8beab;
   --accent:#275849; --accent-hover:#163f33; --accent-text:#275849; --wash:#e6eee4; --rust:#994721; --pin-active:#aa5b25; --serif:WBBook,Georgia,serif;
   --hero-bg:#f7e7c6; --hero-title:#283e33; --hero-title-pill:#fff5deeb; --hero-icon-bg:#fff9e9ed; --hero-icon-border:#7e643736; --hero-icon-shadow:#59352119; --hero-edge:#27433235;
   --chat-bg:#fff2d8e8; --chat-ink:#685638; --count-bg:#eae5d9; --prompt-ink:#5e665a; --prose:#5d594d; --option-ink:#6c6c60;
@@ -3045,8 +3324,8 @@ main {
 }
 :host([data-scroll='host']) main { border-radius:14px; border:1px solid var(--line) }
 :host([data-scroll='host']) .hero { border-radius:13px 13px 0 0; overflow:hidden }
-:host([data-scroll='host']) .bar { top:-12px; border-radius:13px 13px 0 0 }
-:host([data-scroll='host']) footer { border-radius:0 0 13px 13px }
+:host([data-scroll='host']) .bar { top:calc(-1 * var(--host-pad-top, 0px)); border-radius:13px 13px 0 0 }
+:host([data-scroll='host']) footer { bottom:calc(-1 * var(--host-pad-bottom, 0px)); border-radius:0 0 13px 13px }
 :host([data-scroll='self']) .mount { height:100% }
 :host([data-scroll='self']) main { height:100%; overflow-y:auto; overflow-x:hidden }
 button,input,select,textarea { color:inherit; font:inherit; line-height:1.35; min-width:0; max-width:100%; margin:0 }
@@ -3063,6 +3342,7 @@ svg { flex:none; display:block }
 fieldset,h1,h2,h3,p,form { margin:0; padding:0; border:0; min-width:0 }
 h1,h2,h3,.title { font-family:var(--serif); line-height:1.2; font-weight:520; letter-spacing:-.025em }
 h1 { color:var(--hero-title); font-size:clamp(26px,7.6cqi,40px); letter-spacing:-.045em }
+h1:focus { outline:0 }
 h2 { font-size:22px }
 h3 { font-size:18px }
 b,label { font-weight:650 }
@@ -3133,7 +3413,7 @@ article { padding:8px 10px 13px 15px }
 .tags { display:flex; flex-wrap:wrap; gap:5px; margin:10px 0 }
 .tags span,.match span { padding:3px 7px; border-radius:6px; font-size:12px; background:var(--tint); color:var(--tone); font-weight:550 }
 .muted { background:var(--card-muted); box-shadow:none }
-.muted .read,.muted .category { opacity:.65 }
+.muted .read,.muted .category { opacity:.78 }
 .empty { text-align:center; margin:24px auto; color:var(--muted); max-width:310px; padding:10px; line-height:1.6 }
 .empty svg { margin:0 auto 13px; color:var(--empty-icon) }
 .empty h3 { margin-bottom:8px; color:var(--ink) }
@@ -3185,7 +3465,7 @@ footer .hint { text-align:center; margin:0 0 8px }
   .category { letter-spacing:.07em; gap:4px }
 }
 @container (min-width:740px){
-  footer { margin-inline:0; margin-bottom:0; border:1px solid var(--line); border-radius:12px }
+  :host([data-scroll='host']) footer, footer { margin-inline:0; margin-bottom:0; border:1px solid var(--line); border-radius:12px }
 }
 @container (min-width:620px){
   .cards { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }
@@ -3201,7 +3481,7 @@ footer .hint { text-align:center; margin:0 0 8px }
 
 /* v2.0 additions: pills, sparks, cross-links, timeline, bulk bar, generation limits */
 .head-tools { gap:2px; flex:none }
-.tab-count { font-size:11px; font-weight:600; opacity:.72 }
+.tab-count { font-size:11px; font-weight:600; color:var(--muted) }
 .status-pills,.pills,.sparks,.card-actions,.backlinks,.bulk-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
 .status-pills { margin-top:10px }
 .pills { margin-top:6px }
@@ -3233,7 +3513,9 @@ footer .hint { text-align:center; margin:0 0 8px }
 .link-chip { padding:3px 8px; min-height:24px; border-radius:7px; color:var(--accent-text); background:var(--wash); border-color:transparent }
 .card-actions { padding-top:6px; border-top:1px solid var(--line-soft) }
 article.focused { border-color:var(--accent-text); box-shadow:0 0 0 2px var(--dot-halo) }
-.card-top .icon[aria-pressed=false][title*='lore generation'] { opacity:.46 }
+.gen-icon { display:inline-flex }
+.card-top .gen-icon .icon[aria-pressed=true] { color:var(--accent-text) }
+.card-top .gen-icon .icon[aria-pressed=false] { color:var(--muted) }
 @media(hover:hover){
   .pill:not(:disabled):hover,.spark:not(:disabled):hover,.chip-btn:not(:disabled):hover { background:var(--hover); color:var(--ink) }
   .xref:hover,.link-chip:hover { opacity:.84 }
@@ -3372,7 +3654,7 @@ function detectHostDark() {
   if (attr.includes("dark") || html.classList.contains("dark") || body?.classList.contains("dark")) {
     return true;
   }
-  if (attr.includes("light") || html.classList.contains("light"))
+  if (attr.includes("light") || html.classList.contains("light") || body?.classList.contains("light"))
     return false;
   if (typeof getComputedStyle === "function") {
     for (const el of [body, html]) {
@@ -3433,10 +3715,15 @@ function setup(ctx) {
       host.dataset.scroll = "host";
       host.style.height = "auto";
       host.style.flex = "";
+      const cs = getComputedStyle(scroller);
+      host.style.setProperty("--host-pad-top", cs.paddingTop || "0px");
+      host.style.setProperty("--host-pad-bottom", cs.paddingBottom || "0px");
     } else {
       host.dataset.scroll = "self";
       host.style.height = "100%";
       host.style.flex = "1 1 auto";
+      host.style.removeProperty("--host-pad-top");
+      host.style.removeProperty("--host-pad-bottom");
     }
   }
   function scrollTop() {
@@ -3456,12 +3743,13 @@ function setup(ctx) {
       return Promise.reject(new Error("Update Lumiverse to use frontend UUIDs."));
     return new Promise((resolve, reject) => {
       const request = uuid.v4();
-      const generation = command.type === "generate";
+      const generation = command.type === "generate" || command.type === "reroll";
+      const timeoutMs = generation ? 160000 : command.type === "exportBook" ? 120000 : 25000;
       const timer = setTimeout(() => {
         if (generation)
           stop(chat, request);
         pending.get(request)?.finish();
-      }, generation ? 160000 : 25000);
+      }, timeoutMs);
       pending.set(request, {
         chat,
         generation,
@@ -3566,10 +3854,10 @@ function setup(ctx) {
   };
   media?.addEventListener?.("change", onThemeChange);
   const observer = typeof MutationObserver !== "undefined" ? new MutationObserver(onThemeChange) : null;
-  observer?.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class", "data-theme", "data-color-scheme", "style"]
-  });
+  const obsOpts = { attributes: true, attributeFilter: ["class", "data-theme", "data-color-scheme", "style"] };
+  observer?.observe(document.documentElement, obsOpts);
+  if (document.body)
+    observer?.observe(document.body, obsOpts);
   const onResize = () => updateScrollMode();
   window.addEventListener?.("resize", onResize);
   const layoutFrame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(updateScrollMode) : 0;

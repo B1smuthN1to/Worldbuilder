@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import type { Action, BookResult, Command, Draft, Entry, Result, Snapshot } from '../world'
+import type { Action, Author, BookResult, Command, Draft, Entry, Result, Snapshot } from '../world'
 import { IconButton } from './common'
 import { Library, type Filter, type Page } from './library'
 import { Icon } from './icons'
@@ -39,13 +39,15 @@ export function App({
   const [editing, edit] = useState<Entry>()
   const [initialDraft, setInitialDraft] = useState<Draft>()
   const [seed, setSeed] = useState<Entry>()
-  const [focusId, setFocusId] = useState<string | null>(null)
+  const [focusTarget, setFocusTarget] = useState<{ id: string; seq: number } | null>(null)
   const [filter, pick] = useState<Filter>('all')
   const [query, search] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, reset] = useState(0)
   const main = useRef<HTMLElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
+  const homeTitle = useRef<HTMLHeadingElement>(null)
+  const prevPage = useRef<Page>('library')
   const ticket = useRef(0)
   const alive = useRef(true)
   const refreshAfterWrite = useRef(false)
@@ -59,7 +61,15 @@ export function App({
     scrollTop()
     main.current?.scrollTo(0, 0)
     if (page !== 'library') title.current?.focus()
-  }, [page, error])
+    else if (prevPage.current !== 'library') homeTitle.current?.focus()
+    prevPage.current = page
+  }, [page])
+  useLayoutEffect(() => {
+    if (error) {
+      scrollTop()
+      main.current?.scrollTo(0, 0)
+    }
+  }, [error])
   function show(s: Snapshot) {
     setData(s)
     indicate(s.suggestion)
@@ -87,6 +97,7 @@ export function App({
     setPage(next)
     edit(entry)
     setInitialDraft(undefined)
+    setFocusTarget(null)
     if (next !== 'generator') setSeed(undefined)
     setError('')
     setNotice(undefined)
@@ -137,7 +148,7 @@ export function App({
           batch: action.type === 'generate' ? next.world.entries[0].batch : undefined,
         })
       } else if (action.type === 'reroll') {
-        setFocusId(action.id)
+        setFocusTarget((prev) => ({ id: action.id, seq: (prev?.seq ?? 0) + 1 }))
         setNotice({
           message: 'Entry rerolled.',
           restore: result.previous,
@@ -166,24 +177,48 @@ export function App({
     }
   }
 
-  async function exportBook(name: string, includeDisabled: boolean): Promise<BookResult | undefined> {
+  function saveAuthor(patch: Partial<Author>) {
+    if (!chat) return
+    ticket.current++
+    setData((prev) =>
+      prev ? { ...prev, world: { ...prev.world, author: { ...prev.world.author, ...patch } } } : prev,
+    )
+    void send(chat, { type: 'saveAuthor', author: patch }).catch(() => {
+      // Non-fatal: generation will still persist the author settings on submit.
+    })
+  }
+
+  async function exportBook(options: {
+    mode: 'create' | 'append'
+    name: string
+    targetBookId?: string
+    attachToCard?: boolean
+    includeDisabled: boolean
+  }): Promise<BookResult | undefined> {
     if (busy || !chat || !data) return undefined
+    ticket.current++
     setBusy(true)
     setError('')
     try {
       const result = await send(chat, {
         type: 'exportBook',
-        name,
-        includeDisabled,
+        ...options,
         revision: data.world.revision,
       })
       if (!alive.current || !('book' in result)) return undefined
+      if (result.refreshed) show(result.refreshed)
       return result.book
     } catch (e) {
       if (alive.current) setError((e as Error).message)
       return undefined
     } finally {
-      if (alive.current) setBusy(false)
+      if (alive.current) {
+        setBusy(false)
+        if (refreshAfterWrite.current) {
+          refreshAfterWrite.current = false
+          reset((v) => v + 1)
+        }
+      }
     }
   }
 
@@ -193,7 +228,9 @@ export function App({
       {home ? (
         <header class="hero">
           <div class="row">
-            <h1 class="grow">Worldbuilder</h1>
+            <h1 class="grow" tabIndex={-1} ref={homeTitle}>
+              Worldbuilder
+            </h1>
             <div class="hero-controls">
               <IconButton
                 name={resolvedTheme === 'dark' ? 'sun' : 'moon'}
@@ -289,8 +326,9 @@ export function App({
               pick,
               query,
               search,
-              focusId,
-              focusEntry: setFocusId,
+              focusTarget,
+              focusEntry: (id: string) => setFocusTarget((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 })),
+              clearFocus: () => setFocusTarget(null),
             }}
           />
         ) : page === 'editor' ? (
@@ -306,11 +344,11 @@ export function App({
           <Settings {...{ data, run, exportBook, busy, theme, setTheme }} />
         ) : (
           <Generator
-            key={seed?.id ?? 'gen'}
             {...{ data, seed, busy, connections }}
             clearSeed={() => setSeed(undefined)}
             generate={(brief) => run({ type: 'generate', brief })}
             cancel={() => cancel(chat)}
+            saveAuthor={saveAuthor}
             models={async (connection) => {
               const r = await send(chat, { type: 'models', connection })
               return 'models' in r ? r.models : []

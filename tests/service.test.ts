@@ -49,7 +49,51 @@ function fixture() {
   const db = new Map<string, World>()
   const replies = new Map<string, Reply>()
   const calls: any[] = []
-  const books: any[] = []
+  let cardWorldBookIds = ['char-book']
+  const books: any[] = [
+    {
+      id: 'char-book',
+      name: 'Character Lore',
+      entries: [
+        {
+          id: 'c1',
+          comment: 'Tide Bell',
+          content: 'Rings at low water.',
+          key: ['bell'],
+          keysecondary: [],
+          constant: true,
+          disabled: false,
+          order_value: 100,
+        },
+        {
+          id: 'c2',
+          comment: 'Disabled Entry',
+          content: 'Should be skipped.',
+          key: ['skip'],
+          keysecondary: [],
+          constant: true,
+          disabled: true,
+          order_value: 99,
+        },
+      ],
+    },
+    {
+      id: 'global-book',
+      name: 'Global Lore',
+      entries: [
+        {
+          id: 'g1',
+          comment: 'Sea Law',
+          content: 'All ships share salt.',
+          key: ['salt'],
+          keysecondary: [],
+          constant: false,
+          disabled: false,
+          order_value: 100,
+        },
+      ],
+    },
+  ]
   const state: {
     unreadable: boolean
     chatReads: number
@@ -81,6 +125,10 @@ function fixture() {
       },
     },
     characters: {
+      update: async (_id: string, input: any) => {
+        if (Array.isArray(input.world_book_ids)) cardWorldBookIds = [...input.world_book_ids]
+        return { id: _id, world_book_ids: [...cardWorldBookIds] }
+      },
       get: async () => ({
         name: 'Sara',
         description: 'speaker',
@@ -91,7 +139,7 @@ function fixture() {
         alternate_greetings: [],
         creator_notes: 'Coastal tone.',
         tags: ['coastal'],
-        world_book_ids: ['char-book'],
+        world_book_ids: [...cardWorldBookIds],
       }),
     },
     connections: {
@@ -121,42 +169,10 @@ function fixture() {
         return b
       },
       entries: {
-        list: async (bookId: string) => ({
-          data:
-            bookId === 'char-book'
-              ? [
-                  {
-                    id: 'c1',
-                    comment: 'Tide Bell',
-                    content: 'Rings at low water.',
-                    key: ['bell'],
-                    keysecondary: [],
-                    constant: true,
-                    disabled: false,
-                  },
-                  {
-                    id: 'c2',
-                    comment: 'Disabled Entry',
-                    content: 'Should be skipped.',
-                    key: ['skip'],
-                    keysecondary: [],
-                    constant: true,
-                    disabled: true,
-                  },
-                ]
-              : [
-                  {
-                    id: 'g1',
-                    comment: 'Sea Law',
-                    content: 'All ships share salt.',
-                    key: ['salt'],
-                    keysecondary: [],
-                    constant: false,
-                    disabled: false,
-                  },
-                ],
-          total: 2,
-        }),
+        list: async (bookId: string) => {
+          const list = books.find((b) => b.id === bookId)?.entries ?? []
+          return { data: list, total: list.length }
+        },
         create: async (bookId: string, input: any) => {
           const e = { id: `wb-${++serial}`, ...input }
           books.find((b) => b.id === bookId)?.entries.push(e)
@@ -264,16 +280,42 @@ test('custom maxTokens, reasoning override, newInGeneration, reroll/restore, bul
   if (!('snapshot' in restored)) throw new Error('Expected restore')
   expect(restored.snapshot.world.entries[0].title).toBe('Salt Road')
 
-  // Export to native Lumiverse World Book
+  // Export to native Lumiverse World Book (create + attach AND append with duplicate skip)
   const exported = await f.request({
     type: 'exportBook',
+    mode: 'create',
+    attachToCard: true,
     revision: 4,
     name: 'Amber Vale Book',
     includeDisabled: false,
   })
   if (!('book' in exported)) throw new Error('Expected book export')
-  expect(exported.book).toMatchObject({ name: 'Amber Vale Book', count: 1 })
-  expect(f.books[0].entries[0]).toMatchObject({ constant: true, disabled: false })
+  expect(exported.book).toMatchObject({ name: 'Amber Vale Book', count: 1, mode: 'create', attached: true })
+  const created = f.books.find((b) => b.id === exported.book.id)
+  expect(created.entries[0]).toMatchObject({ constant: true, disabled: false })
+  expect(exported.refreshed?.attachedBooks.some((b) => b.id === created.id)).toBe(true)
+
+  // Append to existing attached card World Book (first adds 1, second skips 1 duplicate)
+  const appended = await f.request({
+    type: 'exportBook',
+    mode: 'append',
+    targetBookId: 'char-book',
+    name: '',
+    revision: 4,
+    includeDisabled: false,
+  })
+  if (!('book' in appended)) throw new Error('Expected append')
+  expect(appended.book).toMatchObject({ name: 'Character Lore', count: 1, skipped: 0, mode: 'append' })
+  const appendedAgain = await f.request({
+    type: 'exportBook',
+    mode: 'append',
+    targetBookId: 'char-book',
+    name: '',
+    revision: 4,
+    includeDisabled: false,
+  })
+  if (!('book' in appendedAgain)) throw new Error('Expected second append')
+  expect(appendedAgain.book).toMatchObject({ count: 0, skipped: 1 })
 })
 
 test('chat ownership checked before message reads, provider work and storage writes', async () => {
@@ -406,4 +448,132 @@ test('loads character-attached and global Lumiverse World Books plus card extras
     expect(res.snapshot.world.author.cardExtras).toBe(true)
     expect(res.snapshot.world.author.worldBooks).toBe(true)
   }
+})
+
+test('supports xhigh and max thinking levels with scaled token floors and persists author defaults across chats', async () => {
+  const f = fixture()
+  // Save author selection without generating or bumping revision
+  const saved = await f.request({
+    type: 'saveAuthor',
+    author: { connection: 'saved', model: 'custom-thinker', reasoning: 'xhigh' },
+  })
+  expect(saved).toHaveProperty('ok', true)
+
+  // Brand-new chat "b" automatically inherits saved connection, model, and xhigh thinking!
+  const loadedB = await f.request({ type: 'load' }, 'b')
+  if (!('snapshot' in loadedB)) throw new Error('Expected snapshot')
+  expect(loadedB.snapshot.world.author).toMatchObject({
+    connection: 'saved',
+    model: 'custom-thinker',
+    reasoning: 'xhigh',
+  })
+
+  // Generate on chat "a" still succeeds at revision 0 (saveAuthor did not conflict!) and applies xhigh floor >= 32768
+  const genXhigh = await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: { ...brief, model: 'custom-thinker', reasoning: 'xhigh' },
+  })
+  expect('snapshot' in genXhigh).toBe(true)
+  expect(f.calls[0].reasoning).toEqual({ source: 'custom', apiReasoning: true, effort: 'xhigh' })
+  expect(f.calls[0].parameters.max_tokens).toBeGreaterThanOrEqual(32768)
+
+  // Max effort passes effort: "max" and floor >= 40960
+  const genMax = await f.request(
+    {
+      type: 'generate',
+      revision: 0,
+      brief: { ...brief, model: 'custom-thinker', reasoning: 'max' },
+    },
+    'b',
+  )
+  expect('snapshot' in genMax).toBe(true)
+  expect(f.calls[1].reasoning).toEqual({ source: 'custom', apiReasoning: true, effort: 'max' })
+  expect(f.calls[1].parameters.max_tokens).toBeGreaterThanOrEqual(40960)
+})
+
+test('reroll loads worldBooks/cardExtras when character is off, and drops stale model when falling back from deleted connection', async () => {
+  const f = fixture()
+  await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: { ...brief, character: false, cardExtras: true, worldBooks: true, model: 'custom-old-model' },
+  })
+  const entry = f.db.get('userworlds/a.json')!.entries[0]
+  // Simulate saved connection being deleted while a default fallback connection remains
+  const savedWorld = f.db.get('userworlds/a.json')!
+  savedWorld.author.connection = 'deleted-conn'
+  f.state.raw = async () => ({
+    content: JSON.stringify({ entries: [{ ...note, title: 'Salt Road Reborn', text: 'Rebuilt anew.' }] }),
+  })
+  const rerolled = await f.request({ type: 'reroll', revision: 1, id: entry.id })
+  expect('snapshot' in rerolled).toBe(true)
+  const call = f.calls[1]
+  expect(call.model).toBe('default') // did NOT send stale 'custom-old-model' to fallback connection
+  const sent = JSON.parse(call.messages[1].content)
+  expect(sent.characterExtras.firstGreeting).toBe('Hello from the crossing.')
+  expect(sent.worldBookLore.map((e: any) => e.title)).toEqual(['Tide Bell', 'Sea Law'])
+})
+
+test('retries when inline <think> tags exhaust output with no visible JSON', async () => {
+  const f = fixture()
+  let attempt = 0
+  f.state.raw = async () => {
+    attempt++
+    if (attempt === 1) return { content: '<think>Still planning the history...', finish_reason: 'length' }
+    return payload
+  }
+  const res = await f.request(generate)
+  expect('snapshot' in res).toBe(true)
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[1].reasoning).toEqual({ source: 'off' })
+})
+
+test('exportBook append skips duplicates even after editing era and text, and saveAuthor preserves unrelated global defaults', async () => {
+  const f = fixture()
+  await f.request({
+    type: 'saveAuthor',
+    author: { connection: 'saved', model: 'model-a', worldBooks: true, maxTokens: 16384 },
+  })
+  // Older chat "b" saves only reasoning — must NOT wipe global worldBooks/maxTokens/model defaults!
+  await f.request({ type: 'saveAuthor', author: { reasoning: 'xhigh' } }, 'b')
+  const loadedC = await f.request({ type: 'load' }, 'c')
+  if (!('snapshot' in loadedC)) throw new Error('Expected load')
+  expect(loadedC.snapshot.world.author).toMatchObject({
+    connection: 'saved',
+    model: 'model-a',
+    worldBooks: true,
+    maxTokens: 16384,
+    reasoning: 'xhigh',
+  })
+
+  // Append entry to char-book, then edit both era and text and re-append -> still skipped as duplicate by base [Category] Title!
+  await f.request(save)
+  const firstAppend = await f.request({
+    type: 'exportBook',
+    mode: 'append',
+    targetBookId: 'char-book',
+    name: '',
+    revision: 1,
+    includeDisabled: false,
+  })
+  if (!('book' in firstAppend)) throw new Error('Expected append')
+  expect(firstAppend.book).toMatchObject({ count: 1, skipped: 0 })
+  const savedEntry = f.db.get('userworlds/a.json')!.entries[0]
+  await f.request({
+    type: 'save',
+    id: savedEntry.id,
+    revision: 1,
+    entry: { ...note, era: 'Three months later', text: 'Completely revised text.' },
+  })
+  const secondAppend = await f.request({
+    type: 'exportBook',
+    mode: 'append',
+    targetBookId: 'char-book',
+    name: '',
+    revision: 2,
+    includeDisabled: false,
+  })
+  if (!('book' in secondAppend)) throw new Error('Expected second append')
+  expect(secondAppend.book).toMatchObject({ count: 0, skipped: 1 })
 })
