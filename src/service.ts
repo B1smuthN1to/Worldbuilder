@@ -3,19 +3,23 @@ import type {
   ConnectionProfileDTO,
   GenerationReasoningOverrideDTO,
   GenerationRequestDTO,
+  LlmMessageDTO,
   SpindleAPI,
   WorldBookEntryDTO,
 } from 'lumiverse-spindle-types'
 import {
+  categories,
   check,
   draft,
   emptyWorld,
+  extractJsonObject,
   identity,
   names,
-  parseEntries,
+  parseWaveEntries,
   preferences,
   readAuthor,
   readBrief,
+  readPresetRules,
   readStored,
 } from './world'
 import type {
@@ -23,7 +27,11 @@ import type {
   AttachedBook,
   Author,
   Brief,
+  Category,
+  Draft,
   Entry,
+  LengthMode,
+  ProgressMessage,
   ReasoningMode,
   Reply,
   Request,
@@ -31,14 +39,25 @@ import type {
   Snapshot,
   World,
 } from './world'
-import { suggest, type Turn } from './moments'
+import { suggest, type Moment, type Turn } from './moments'
 import { inject, recall } from './recall'
-import { generationMessages, rerollMessages, type ExternalBookEntry } from './generation'
+import {
+  computeWaveSize as calcWaveSize,
+  generationMessages,
+  lengthBand,
+  lengthRepairMessages,
+  planNextWave,
+  reasoningReserve,
+  rerollMessages,
+  type ExternalBookEntry,
+} from './generation'
+import { estimateTokens } from './tokens'
 
 const validId = (id: string) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id)
 const worldFile = (id: string) => `worlds/${id}.json`
 const defaultsFile = 'author-defaults.json'
 const conflict = 'This world has changed. Reload it before trying again.'
+const WAVE_TIMEOUT_MS = 150_000
 
 type RawGenerationOutput = {
   content?: string
@@ -63,19 +82,34 @@ function reasoningOverride(mode: ReasoningMode): GenerationReasoningOverrideDTO 
   return { source: 'custom', apiReasoning: true, effort: mode }
 }
 
+function effectiveEffort(mode: ReasoningMode, connection: ConnectionProfileDTO): string | undefined {
+  if (mode === 'off') return 'off'
+  if (mode !== 'inherit') return mode
+  const bound = connection.reasoning_bindings?.settings as
+    | { apiReasoning?: boolean; reasoningEffort?: string }
+    | undefined
+  return bound?.apiReasoning ? bound.reasoningEffort : undefined
+}
+
+export function computeWaveSize(
+  b: Pick<Brief, 'entryTokens' | 'maxTokens' | 'reasoning'>,
+  connection: ConnectionProfileDTO,
+): number {
+  return calcWaveSize(b, effectiveEffort(b.reasoning, connection))
+}
+
 function outputBudget(
-  totalEntries: number,
+  waveEntries: number,
+  entryTokens: number,
   connection: ConnectionProfileDTO,
   mode: ReasoningMode,
   customMaxTokens: number,
 ): number {
   if (customMaxTokens > 0) return customMaxTokens
-  const base = 2048 + totalEntries * 600
-  if (mode === 'off') return Math.max(4096, base)
-  const bound = connection.reasoning_bindings?.settings as
-    | { apiReasoning?: boolean; reasoningEffort?: string }
-    | undefined
-  const effort = mode !== 'inherit' ? mode : bound?.apiReasoning ? bound.reasoningEffort : undefined
+  const perEntry = Math.ceil(entryTokens * 1.35) + 160
+  const contentNeeded = 1024 + waveEntries * perEntry
+  const effort = effectiveEffort(mode, connection)
+  const reserve = reasoningReserve(effort)
   const floor =
     effort === 'max'
       ? 40960
@@ -85,8 +119,10 @@ function outputBudget(
           ? 20480
           : effort === 'medium'
             ? 12288
-            : 8192
-  return Math.max(floor, base)
+            : mode === 'off'
+              ? 4096
+              : 8192
+  return Math.min(65536, Math.max(floor, contentNeeded + reserve))
 }
 
 function stopReason(out?: RawGenerationOutput): string {
@@ -102,6 +138,57 @@ function isBlocked(out?: RawGenerationOutput): boolean {
     blockedFinish.test(out?.finish_reason || '') ||
     blockedFinish.test(out?.stop_details?.category || '')
   )
+}
+
+async function countExactTokens(
+  api: SpindleAPI,
+  text: string,
+  model: string,
+  userId: string,
+): Promise<number> {
+  if (!text.trim()) return 0
+  if (api.tokens && typeof api.tokens.countText === 'function') {
+    try {
+      const res = await api.tokens.countText(text, { model: model || undefined, userId })
+      if (
+        typeof res?.total_tokens === 'number' &&
+        Number.isFinite(res.total_tokens) &&
+        res.total_tokens >= 0
+      ) {
+        return Math.round(res.total_tokens)
+      }
+    } catch {
+      // Fall back silently to fast local estimate if tokenizer is unavailable.
+    }
+  }
+  return estimateTokens(text)
+}
+
+async function resolveHostMacros(
+  api: SpindleAPI,
+  messages: LlmMessageDTO[],
+  chatId: string,
+  characterId: string | null | undefined,
+  userId: string,
+): Promise<LlmMessageDTO[]> {
+  if (!api.macros || typeof api.macros.resolve !== 'function') return messages
+  const first = messages[0]
+  if (!first || first.role !== 'system' || typeof first.content !== 'string') return messages
+  if (!first.content.includes('{{')) return messages
+  try {
+    const res = await api.macros.resolve(first.content, {
+      chatId,
+      ...(characterId ? { characterId } : {}),
+      userId,
+      commit: false,
+    })
+    if (typeof res?.text === 'string' && res.text.trim()) {
+      return [{ ...first, content: res.text }, ...messages.slice(1)]
+    }
+  } catch {
+    // Non-fatal: keep Worldbuilder-resolved system prompt as-is.
+  }
+  return messages
 }
 
 async function collectRawStream(
@@ -136,7 +223,8 @@ async function collectRawStream(
 async function generateWithFallback(
   api: SpindleAPI,
   baseInput: GenerationRequestDTO & { provider: string; model: string },
-  totalEntries: number,
+  waveEntries: number,
+  entryTokens: number,
   customMaxTokens: number,
   signal: AbortSignal,
 ): Promise<string> {
@@ -163,12 +251,16 @@ async function generateWithFallback(
     `Worldbuilder received empty text on initial generation (finish=${firstFinish || 'unknown'}, reasoning=${reasoningExhausted}); retrying with reasoning off.`,
   )
 
+  const retryMax =
+    customMaxTokens > 0
+      ? customMaxTokens
+      : Math.min(65536, Math.max(4096, 1024 + waveEntries * (Math.ceil(entryTokens * 1.4) + 160)))
   const retryInput: GenerationRequestDTO & { provider: string; model: string } = {
     ...baseInput,
     reasoning: { source: 'off' },
     parameters: {
       ...baseInput.parameters,
-      max_tokens: customMaxTokens > 0 ? customMaxTokens : Math.max(4096, 2048 + totalEntries * 600),
+      max_tokens: retryMax,
     },
   }
 
@@ -211,6 +303,148 @@ async function generateWithFallback(
   throw new Error(
     `The model returned no text${reason ? ` (${reason})` : ''}. Try another model or a smaller batch.`,
   )
+}
+
+function bandDistance(
+  tokens: number,
+  target: number,
+  min: number,
+  max: number,
+  mode: LengthMode,
+  moment: Moment,
+) {
+  if (mode === 'ceiling') return Math.max(0, tokens - target)
+  if (moment === 'capture') return Math.max(0, tokens - max)
+  if (tokens < min) return min - tokens
+  if (tokens > max) return tokens - max
+  return 0
+}
+
+async function measureAndEnforceLength(
+  api: SpindleAPI,
+  rows: Draft[],
+  opts: {
+    targetTokens: number
+    mode: LengthMode
+    moment: Moment
+    model: string
+    userId: string
+    connection: ConnectionProfileDTO
+    customMaxTokens: number
+    userSignal: AbortSignal
+    waveSignal: AbortSignal
+    onRefining?: () => void
+  },
+): Promise<Array<{ entry: Draft; tokens: number }>> {
+  const measured = await Promise.all(
+    rows.map(async (entry) => ({
+      entry,
+      tokens: await countExactTokens(api, entry.text, opts.model, opts.userId),
+    })),
+  )
+  opts.userSignal.throwIfAborted()
+  if (opts.mode === 'around') return measured
+
+  const band = lengthBand(opts.targetTokens, opts.mode)
+  const grace = opts.mode === 'ceiling' ? 0 : Math.max(15, Math.round(opts.targetTokens * 0.05))
+  const offenders: Array<{ index: number; entry: Draft; measuredTokens: number; action: 'expand' | 'trim' }> =
+    []
+  measured.forEach((item, index) => {
+    if (opts.mode === 'enforce' && opts.moment !== 'capture' && item.tokens < band.min - grace) {
+      offenders.push({ index, entry: item.entry, measuredTokens: item.tokens, action: 'expand' })
+    } else if (item.tokens > band.max + grace) {
+      offenders.push({ index, entry: item.entry, measuredTokens: item.tokens, action: 'trim' })
+    }
+  })
+  if (!offenders.length || opts.waveSignal.aborted) return measured
+
+  opts.onRefining?.()
+  try {
+    const repairInput = {
+      type: 'raw' as const,
+      userId: opts.userId,
+      connection_id: opts.connection.id,
+      provider: opts.connection.provider,
+      model: opts.model,
+      messages: lengthRepairMessages(offenders, opts.targetTokens, opts.mode, opts.moment),
+      reasoning: { source: 'off' as const },
+      signal: opts.waveSignal,
+      parameters: {
+        max_tokens: outputBudget(
+          offenders.length,
+          opts.targetTokens,
+          opts.connection,
+          'off',
+          opts.customMaxTokens,
+        ),
+      },
+    }
+    const raw = await generateWithFallback(
+      api,
+      repairInput,
+      offenders.length,
+      opts.targetTokens,
+      opts.customMaxTokens,
+      opts.waveSignal,
+    )
+    const parsed = JSON.parse(extractJsonObject(raw))?.entries
+    if (!Array.isArray(parsed) || !parsed.length) return measured
+
+    const byIdentity = new Map<string, any>()
+    for (const row of parsed) {
+      if (row && typeof row.category === 'string' && typeof row.title === 'string') {
+        byIdentity.set(
+          identity({ category: row.category as Category, title: row.title, text: '', keywords: [] }),
+          row,
+        )
+      }
+    }
+
+    for (const target of offenders) {
+      const key = identity(target.entry)
+      let match = byIdentity.get(key)
+      if (!match && offenders.length === 1 && parsed.length === 1) {
+        const only = parsed[0]
+        const sameCat = !only?.category || only.category === target.entry.category
+        const sameTitle =
+          !only?.title || only.title.trim().toLowerCase() === target.entry.title.trim().toLowerCase()
+        if (sameCat && sameTitle) match = only
+      }
+      const candidateText = typeof match?.text === 'string' ? match.text.trim() : ''
+      if (!candidateText) continue
+      try {
+        const candidateDraft = draft({ ...target.entry, text: candidateText })
+        const nextTokens = await countExactTokens(api, candidateDraft.text, opts.model, opts.userId)
+        const oldBand = bandDistance(
+          target.measuredTokens,
+          opts.targetTokens,
+          band.min,
+          band.max,
+          opts.mode,
+          opts.moment,
+        )
+        const newBand = bandDistance(
+          nextTokens,
+          opts.targetTokens,
+          band.min,
+          band.max,
+          opts.mode,
+          opts.moment,
+        )
+        const oldTarget = Math.abs(target.measuredTokens - opts.targetTokens)
+        const newTarget = Math.abs(nextTokens - opts.targetTokens)
+        if (newBand < oldBand || (newBand === oldBand && newTarget < oldTarget)) {
+          measured[target.index] = { entry: candidateDraft, tokens: nextTokens }
+        }
+      } catch {
+        continue
+      }
+    }
+  } catch (err) {
+    if (opts.userSignal.aborted) throw err
+    // Non-fatal on wave timeout or repair parse error: keep the validated initial entries.
+  }
+  return measured
 }
 
 async function listAllBookEntries(
@@ -292,16 +526,26 @@ const defaultAuthorKeys = [
   'model',
   'reasoning',
   'freedom',
+  'entryTokens',
+  'lengthMode',
   'maxTokens',
   'contextTurns',
-  'turnChars',
-  'loreBudget',
-  'cardChars',
+  'turnTokens',
+  'loreTokens',
+  'cardTokens',
   'cardExtras',
   'worldBooks',
-  'cardExtrasChars',
-  'worldBookBudget',
+  'cardExtrasTokens',
+  'worldBookTokens',
 ] as const
+
+const legacyAliasMap: Record<string, (typeof defaultAuthorKeys)[number]> = {
+  turnChars: 'turnTokens',
+  loreBudget: 'loreTokens',
+  cardChars: 'cardTokens',
+  cardExtrasChars: 'cardExtrasTokens',
+  worldBookBudget: 'worldBookTokens',
+}
 
 function pickKnownDefaults(raw: Record<string, unknown>, validated: Author): Partial<Author> {
   const picked: Partial<Author> = {}
@@ -310,11 +554,58 @@ function pickKnownDefaults(raw: Record<string, unknown>, validated: Author): Par
       ;(picked as Record<string, unknown>)[k] = validated[k]
     }
   }
+  for (const [legacyKey, tokenKey] of Object.entries(legacyAliasMap)) {
+    if (!Object.hasOwn(picked, tokenKey) && Object.hasOwn(raw, legacyKey) && raw[legacyKey] !== undefined) {
+      ;(picked as Record<string, unknown>)[tokenKey] = validated[tokenKey]
+    }
+  }
   return picked
+}
+
+function authorFromBrief(b: Brief): Author {
+  return {
+    connection: b.connection,
+    model: b.model,
+    freedom: b.freedom,
+    recent: b.recent,
+    character: b.character,
+    reasoning: b.reasoning,
+    includeLore: b.includeLore,
+    newInGeneration: b.newInGeneration,
+    entryTokens: b.entryTokens,
+    lengthMode: b.lengthMode,
+    maxTokens: b.maxTokens,
+    contextTurns: b.contextTurns,
+    turnTokens: b.turnTokens,
+    loreTokens: b.loreTokens,
+    cardTokens: b.cardTokens,
+    cardExtras: b.cardExtras,
+    worldBooks: b.worldBooks,
+    cardExtrasTokens: b.cardExtrasTokens,
+    worldBookTokens: b.worldBookTokens,
+  }
 }
 
 function commentBaseKey(comment: string): string {
   return comment.split(' · ')[0].trim().toLowerCase()
+}
+
+function withWaveTimeout(parentSignal: AbortSignal, ms: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController()
+  const onParent = () => controller.abort(parentSignal.reason)
+  if (parentSignal.aborted) {
+    controller.abort(parentSignal.reason)
+    return { signal: controller.signal, clear: () => {} }
+  }
+  parentSignal.addEventListener('abort', onParent, { once: true })
+  const timer = setTimeout(() => controller.abort(new DOMException('Wave timeout', 'TimeoutError')), ms)
+  return {
+    signal: controller.signal,
+    clear() {
+      clearTimeout(timer)
+      parentSignal.removeEventListener('abort', onParent)
+    },
+  }
 }
 
 export function register(api: SpindleAPI) {
@@ -412,7 +703,7 @@ export function register(api: SpindleAPI) {
     )
     return api.uuid.v7()
   }
-  async function mutate(w: World, action: Action) {
+  async function mutate(w: World, action: Action, userId: string) {
     switch (action.type) {
       case 'save': {
         const data = draft(action.entry)
@@ -423,9 +714,14 @@ export function register(api: SpindleAPI) {
         if (action.id) {
           const old = w.entries.find((e) => e.id === action.id)
           check(old, conflict)
-          Object.assign(old, data)
+          const tok =
+            old.text === data.text && typeof old.tokens === 'number'
+              ? old.tokens
+              : await countExactTokens(api, data.text, w.author.model, userId)
+          Object.assign(old, data, { tokens: tok })
         } else {
-          w.entries.unshift({ ...data, id: await id(), origin: 'manual' })
+          const tok = await countExactTokens(api, data.text, w.author.model, userId)
+          w.entries.unshift({ ...data, id: await id(), origin: 'manual', tokens: tok })
         }
         break
       }
@@ -444,13 +740,17 @@ export function register(api: SpindleAPI) {
         w.prefs = preferences(action.prefs)
         break
       case 'worldMeta':
-        check(typeof action.tone === 'string' && action.tone.trim().length <= 600, 'World tone is too long.')
         check(
-          typeof action.customPreset === 'string' && action.customPreset.trim().length <= 8000,
-          'Custom writing preset is too long.',
+          typeof action.tone === 'string' && estimateTokens(action.tone) <= 200,
+          'World tone must be at most 200 tokens.',
+        )
+        check(
+          typeof action.customPreset === 'string' && estimateTokens(action.customPreset) <= 2500,
+          'Custom writing preset must be at most 2,500 tokens.',
         )
         w.tone = action.tone.trim()
         w.customPreset = action.customPreset.trim()
+        if (action.presetRules !== undefined) w.presetRules = readPresetRules(action.presetRules)
         break
       case 'bulk': {
         check(Array.isArray(action.ids) && action.ids.length > 0, 'Select at least one entry.')
@@ -472,7 +772,11 @@ export function register(api: SpindleAPI) {
         const data = draft(prev)
         const existing = w.entries.find((e) => e.id === prev.id)
         check(existing, conflict)
-        Object.assign(existing, data, { origin: prev.origin, batch: prev.batch })
+        Object.assign(existing, data, {
+          origin: prev.origin,
+          batch: prev.batch,
+          tokens: prev.tokens ?? estimateTokens(data.text),
+        })
         break
       }
       case 'undo':
@@ -487,7 +791,7 @@ export function register(api: SpindleAPI) {
           const data = draft(row)
           if (seen.has(identity(data))) continue
           seen.add(identity(data))
-          imported.push({ ...data, id: await id(), origin: 'imported' })
+          imported.push({ ...data, id: await id(), origin: 'imported', tokens: estimateTokens(data.text) })
         }
         check(imported.length, 'All of those titles already exist.')
         w.entries.unshift(...imported)
@@ -498,7 +802,12 @@ export function register(api: SpindleAPI) {
     }
   }
 
-  async function handle(req: Request, userId: string, signal?: AbortSignal): Promise<Result> {
+  async function handle(
+    req: Request,
+    userId: string,
+    signal?: AbortSignal,
+    emitProgress?: (p: Omit<ProgressMessage, 'type' | 'request' | 'chat'>) => void,
+  ): Promise<Result> {
     const { chat, command } = req
     const key = `${userId}:${chat}`
     if (command.type === 'models') {
@@ -514,6 +823,29 @@ export function register(api: SpindleAPI) {
         w.author = readAuthor({ ...w.author, ...command.author }, false)
         await api.userStorage.setJson(worldFile(chat), w, { userId, indent: 0 })
         await saveDefaultsPatch(userId, command.author)
+      })
+      return { ok: true }
+    }
+    if (command.type === 'saveWorldMeta') {
+      await locked(key, async () => {
+        const infoCheck = await api.chats.get(chat, userId)
+        check(infoCheck && infoCheck.id === chat, 'Chat unavailable. Open a chat and grant Chats permission.')
+        const w = await load(chat, userId)
+        if (typeof command.tone === 'string') {
+          check(estimateTokens(command.tone) <= 200, 'World tone must be at most 200 tokens.')
+          w.tone = command.tone.trim()
+        }
+        if (typeof command.customPreset === 'string') {
+          check(
+            estimateTokens(command.customPreset) <= 2500,
+            'Custom writing preset must be at most 2,500 tokens.',
+          )
+          w.customPreset = command.customPreset.trim()
+        }
+        if (command.presetRules !== undefined) {
+          w.presetRules = readPresetRules(command.presetRules)
+        }
+        await api.userStorage.setJson(worldFile(chat), w, { userId, indent: 0 })
       })
       return { ok: true }
     }
@@ -713,7 +1045,7 @@ export function register(api: SpindleAPI) {
     }
 
     if (command.type !== 'generate' && command.type !== 'reroll') {
-      return commit((w) => mutate(w, command), command.revision)
+      return commit((w) => mutate(w, command, userId), command.revision)
     }
 
     check(signal, 'No generation session.')
@@ -742,41 +1074,73 @@ export function register(api: SpindleAPI) {
           ? await api.characters.get(info.character_id, userId)
           : null
       const externalBooks = a.worldBooks ? await loadWorldBooks(api, card, userId) : undefined
-      const input = {
-        type: 'raw' as const,
-        userId,
-        connection_id: connection.id,
-        provider: connection.provider,
-        model,
-        messages: rerollMessages(w, target, a, turns, card, externalBooks),
-        reasoning: reasoningOverride(a.reasoning),
-        signal,
-        parameters: { max_tokens: outputBudget(1, connection, a.reasoning, a.maxTokens) },
+      const waveGuard = withWaveTimeout(signal, WAVE_TIMEOUT_MS)
+      try {
+        const msgs = await resolveHostMacros(
+          api,
+          rerollMessages(w, target, a, turns, card, externalBooks),
+          chat,
+          info.character_id,
+          userId,
+        )
+        const input = {
+          type: 'raw' as const,
+          userId,
+          connection_id: connection.id,
+          provider: connection.provider,
+          model,
+          messages: msgs,
+          reasoning: reasoningOverride(a.reasoning),
+          signal: waveGuard.signal,
+          parameters: { max_tokens: outputBudget(1, a.entryTokens, connection, a.reasoning, a.maxTokens) },
+        }
+        const content = await generateWithFallback(
+          api,
+          input,
+          1,
+          a.entryTokens,
+          a.maxTokens,
+          waveGuard.signal,
+        )
+        const parsed = parseWaveEntries(
+          content,
+          { [target.category]: 1 },
+          target.inGeneration,
+          w.entries,
+          target.era,
+        )
+        const [checked] = await measureAndEnforceLength(api, parsed, {
+          targetTokens: a.entryTokens,
+          mode: a.lengthMode,
+          moment: 'scene',
+          model,
+          userId,
+          connection,
+          customMaxTokens: a.maxTokens,
+          userSignal: signal,
+          waveSignal: waveGuard.signal,
+        })
+        const res = await commit(
+          async (current) => {
+            const slot = current.entries.find((e) => e.id === target.id)
+            check(slot, conflict)
+            Object.assign(slot, {
+              ...checked.entry,
+              enabled: slot.enabled,
+              pinned: slot.pinned,
+              inGeneration: slot.inGeneration,
+              era: slot.era,
+              origin: 'generated' as const,
+              tokens: checked.tokens,
+            })
+          },
+          command.revision,
+          signal,
+        )
+        return { ...res, previous }
+      } finally {
+        waveGuard.clear()
       }
-      const content = await generateWithFallback(api, input, 1, a.maxTokens, signal)
-      const [replacement] = parseEntries(
-        content,
-        { categories: [target.category], perCategory: 1, newInGeneration: target.inGeneration },
-        w.entries,
-        target.era,
-      )
-      const res = await commit(
-        async (current) => {
-          const slot = current.entries.find((e) => e.id === target.id)
-          check(slot, conflict)
-          Object.assign(slot, {
-            ...replacement,
-            enabled: slot.enabled,
-            pinned: slot.pinned,
-            inGeneration: slot.inGeneration,
-            era: slot.era,
-            origin: 'generated' as const,
-          })
-        },
-        command.revision,
-        signal,
-      )
-      return { ...res, previous }
     }
 
     const b = readBrief(command.brief)
@@ -790,50 +1154,204 @@ export function register(api: SpindleAPI) {
         ? await api.characters.get(info.character_id, userId)
         : null
     const externalBooks = b.worldBooks ? await loadWorldBooks(api, card, userId) : undefined
-    const totalEntries = b.categories.length * b.perCategory
-    // Spindle raw dispatch uses the top-level model, not a saved profile update.
-    const input = {
-      type: 'raw' as const,
-      userId,
-      connection_id: connection.id,
-      provider: connection.provider,
-      model,
-      messages: generationMessages(w, b, turns, card, externalBooks),
-      reasoning: reasoningOverride(b.reasoning),
-      signal,
-      parameters: { max_tokens: outputBudget(totalEntries, connection, b.reasoning, b.maxTokens) },
+
+    const totalRequested = b.categories.length * b.perCategory
+    const maxPerWave = computeWaveSize(b, connection)
+    const remaining: Record<Category, number> = { history: 0, characters: 0, groups: 0 }
+    for (const c of b.categories) remaining[c] = b.perCategory
+
+    const plans = []
+    const planCopy = { ...remaining }
+    while (true) {
+      const next = planNextWave(planCopy, b.categories, maxPerWave)
+      if (!next) break
+      plans.push(next)
+      for (const c of categories) planCopy[c] -= next.counts[c] ?? 0
     }
-    const content = await generateWithFallback(api, input, totalEntries, b.maxTokens, signal)
+    const totalWaves = plans.length
     const era = defaultEra(b)
-    const rows = parseEntries(content, b, w.entries, era)
     const batch = await id()
-    const added = await Promise.all(
-      rows.map(async (row) => ({ ...row, id: await id(), origin: 'generated' as const, batch })),
-    )
+    const workingWorld: World = structuredClone(w)
+    const generatedAll: Entry[] = []
+    let partialReason = ''
+    let expectedRevision = command.revision
+    let lastSnapshot: Snapshot | null = null
+    let metaCommitted = false
+
+    for (let waveIndex = 0; waveIndex < plans.length; waveIndex++) {
+      if (signal.aborted) {
+        partialReason = 'stopped'
+        break
+      }
+      const plan = plans[waveIndex]
+      const waveNum = waveIndex + 1
+      if (totalWaves > 1) {
+        emitProgress?.({
+          completed: generatedAll.length,
+          total: totalRequested,
+          wave: waveNum,
+          waves: totalWaves,
+          phase: 'writing',
+        })
+      }
+
+      const waveGuard = withWaveTimeout(signal, WAVE_TIMEOUT_MS)
+      try {
+        let parsedRows: Draft[] | null = null
+        let lastErr: unknown
+        const maxAttempts = totalWaves > 1 ? 2 : 1
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const rawMsgs = generationMessages(workingWorld, b, turns, card, externalBooks, plan.counts, {
+            wave: waveNum,
+            waves: totalWaves,
+            batch,
+          })
+          const msgs = await resolveHostMacros(api, rawMsgs, chat, info.character_id, userId)
+          const input = {
+            type: 'raw' as const,
+            userId,
+            connection_id: connection.id,
+            provider: connection.provider,
+            model,
+            messages: msgs,
+            reasoning: reasoningOverride(b.reasoning),
+            signal: waveGuard.signal,
+            parameters: {
+              max_tokens: outputBudget(plan.total, b.entryTokens, connection, b.reasoning, b.maxTokens),
+            },
+          }
+          const content = await generateWithFallback(
+            api,
+            input,
+            plan.total,
+            b.entryTokens,
+            b.maxTokens,
+            waveGuard.signal,
+          )
+          try {
+            parsedRows = parseWaveEntries(content, plan.counts, b.newInGeneration, workingWorld.entries, era)
+            break
+          } catch (err) {
+            lastErr = err
+            if (attempt + 1 >= maxAttempts || waveGuard.signal.aborted) throw err
+          }
+        }
+        if (!parsedRows) throw lastErr
+
+        const finalized = await measureAndEnforceLength(api, parsedRows, {
+          targetTokens: b.entryTokens,
+          mode: b.lengthMode,
+          moment: b.moment,
+          model,
+          userId,
+          connection,
+          customMaxTokens: b.maxTokens,
+          userSignal: signal,
+          waveSignal: waveGuard.signal,
+          onRefining: () => {
+            emitProgress?.({
+              completed: generatedAll.length,
+              total: totalRequested,
+              wave: waveNum,
+              waves: totalWaves,
+              phase: 'refining',
+            })
+          },
+        })
+
+        signal.throwIfAborted()
+        const waveEntries = await Promise.all(
+          finalized.map(async ({ entry, tokens }) => ({
+            ...entry,
+            id: await id(),
+            origin: 'generated' as const,
+            batch,
+            tokens,
+          })),
+        )
+        signal.throwIfAborted()
+
+        if (totalWaves > 1) {
+          try {
+            const committed = await commit(async (current) => {
+              if (!metaCommitted) {
+                current.author = authorFromBrief(b)
+                current.tone = b.tone
+                current.customPreset = b.customPreset
+                current.presetRules = b.presetRules
+                current.dismissed = snapshot(w).suggestion?.key ?? w.dismissed
+                metaCommitted = true
+              }
+              current.entries.unshift(...waveEntries)
+            }, expectedRevision)
+            expectedRevision = committed.snapshot.world.revision
+            lastSnapshot = committed.snapshot
+          } catch (commitErr) {
+            if (generatedAll.length > 0) {
+              partialReason =
+                commitErr instanceof Error && commitErr.message === conflict
+                  ? 'world changed while generating'
+                  : commitErr instanceof Error
+                    ? commitErr.message
+                    : 'could not save wave'
+              break
+            }
+            throw commitErr
+          }
+        }
+
+        generatedAll.push(...waveEntries)
+        workingWorld.entries.unshift(...waveEntries)
+
+        if (totalWaves > 1) {
+          emitProgress?.({
+            completed: generatedAll.length,
+            total: totalRequested,
+            wave: waveNum,
+            waves: totalWaves,
+            phase: 'writing',
+          })
+        }
+      } catch (err) {
+        if (generatedAll.length > 0) {
+          partialReason = signal.aborted
+            ? 'stopped'
+            : (err instanceof Error ? err.message : 'wave failed')
+                .replace(/\s*Nothing was added\./gi, '')
+                .trim()
+          break
+        }
+        throw err
+      } finally {
+        waveGuard.clear()
+      }
+    }
+
+    if (!generatedAll.length) {
+      if (signal.aborted) throw new Error('Generation stopped or timed out. No entries were added.')
+      throw new Error('No entries were generated.')
+    }
+
+    if (totalWaves > 1) {
+      const latest = await locked(key, () => load(chat, userId))
+      const finalSnap =
+        lastSnapshot && latest.revision === lastSnapshot.world.revision ? lastSnapshot : snapshot(latest)
+      await saveDefaultsPatch(userId, authorFromBrief(b))
+      return partialReason
+        ? {
+            snapshot: finalSnap,
+            partial: { completed: generatedAll.length, total: totalRequested, reason: partialReason },
+          }
+        : { snapshot: finalSnap }
+    }
+
     const res = await commit(
       async (current) => {
-        current.author = {
-          connection: b.connection,
-          model: b.model,
-          freedom: b.freedom,
-          recent: b.recent,
-          character: b.character,
-          reasoning: b.reasoning,
-          includeLore: b.includeLore,
-          newInGeneration: b.newInGeneration,
-          maxTokens: b.maxTokens,
-          contextTurns: b.contextTurns,
-          turnChars: b.turnChars,
-          loreBudget: b.loreBudget,
-          cardChars: b.cardChars,
-          cardExtras: b.cardExtras,
-          worldBooks: b.worldBooks,
-          cardExtrasChars: b.cardExtrasChars,
-          worldBookBudget: b.worldBookBudget,
-        }
+        current.author = authorFromBrief(b)
         current.tone = b.tone
         current.customPreset = b.customPreset
-        current.entries.unshift(...added)
+        current.presetRules = b.presetRules
+        current.entries.unshift(...generatedAll)
         current.dismissed = snapshot(w).suggestion?.key ?? w.dismissed
       },
       command.revision,
@@ -843,7 +1361,7 @@ export function register(api: SpindleAPI) {
     return res
   }
 
-  async function dispatch(req: Request, userId: string) {
+  async function dispatch(req: Request, userId: string, session?: string) {
     if (req.command.type !== 'generate' && req.command.type !== 'reroll') return handle(req, userId)
     // Track cancellation before even the first chat read. Never hold a write lock
     // during model work: the revision check protects the final commit instead.
@@ -852,14 +1370,21 @@ export function register(api: SpindleAPI) {
     const controller = new AbortController()
     const { signal } = controller
     jobs.set(key, { request: req.request, controller })
-    const timer = setTimeout(() => controller.abort(), 150_000)
+    const emitProgress = (p: Omit<ProgressMessage, 'type' | 'request' | 'chat'>) => {
+      const msg: ProgressMessage = { type: 'progress', request: req.request, chat: req.chat, ...p }
+      api.sendToFrontend(msg, userId, session ? { frontendSessionId: session } : undefined)
+    }
     try {
-      return await handle(req, userId, signal)
+      return await handle(req, userId, signal, emitProgress)
     } catch (error) {
-      if (signal.aborted) throw new Error('Generation stopped or timed out. No entries were added.')
+      if (
+        signal.aborted &&
+        (!(error instanceof Error) || error.name === 'AbortError' || error.name === 'TimeoutError')
+      ) {
+        throw new Error('Generation stopped or timed out. No entries were added.')
+      }
       throw error
     } finally {
-      clearTimeout(timer)
       jobs.delete(key)
     }
   }
@@ -875,7 +1400,7 @@ export function register(api: SpindleAPI) {
     let reply: Reply
     const target = { request: req.request, chat: req.chat }
     try {
-      reply = { ...target, ...(await dispatch(req, userId)) }
+      reply = { ...target, ...(await dispatch(req, userId, session)) }
     } catch (error) {
       const message =
         error instanceof Error ? error.message.slice(0, 400) : 'Worldbuilder could not complete the request.'

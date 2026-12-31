@@ -3,6 +3,7 @@ import { Icon } from './icons'
 import { IconButton, Toggle } from './common'
 import { findBacklinks, findSegments } from '../links'
 import { categories, names, type Action, type Category, type Entry, type Snapshot } from '../world'
+import { estimateTokens } from '../tokens'
 
 export type Filter = 'all' | Category
 export type StatusFilter = 'all' | 'pinned' | 'scene' | 'inGen' | 'excluded' | 'disabled'
@@ -172,7 +173,8 @@ function Card({
                   ? 'Generated lore'
                   : 'Imported lore'}{' '}
               · {!e.enabled ? 'Disabled' : e.pinned ? 'Always in prompt' : 'Matches by title or keyword'} ·{' '}
-              {e.inGeneration ? 'Used in generation' : 'Excluded from generation'}
+              {e.inGeneration ? 'Used in generation' : 'Excluded from generation'} ·{' '}
+              {(e.tokens ?? estimateTokens(e.text)).toLocaleString()} tokens
             </p>
             <div class="card-actions">
               <button type="button" class="chip-btn" disabled={busy} onClick={() => weave(e)}>

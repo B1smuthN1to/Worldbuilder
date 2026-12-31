@@ -30,6 +30,7 @@ const brief: Brief = {
   focus: '',
   tone: '',
   customPreset: '',
+  presetRules: [],
 }
 const generate: Command = { type: 'generate', revision: 0, brief }
 const save: Command = { type: 'save', revision: 0, entry: note }
@@ -48,6 +49,7 @@ function fixture() {
   let intercept!: Parameters<SpindleAPI['registerInterceptor']>[0]
   const db = new Map<string, World>()
   const replies = new Map<string, Reply>()
+  const progress: any[] = []
   const calls: any[] = []
   let cardWorldBookIds = ['char-book']
   const books: any[] = [
@@ -103,6 +105,22 @@ function fixture() {
     rawStream?: (input?: any) => AsyncGenerator<any, void, unknown>
   } = { unreadable: false, chatReads: 0, canReadChat: true, raw: async () => payload }
   const api = {
+    tokens: {
+      countText: async (text: string) => ({
+        total_tokens: Math.max(1, Math.ceil(text.trim().length / 4)),
+        model: 'default',
+        modelSource: 'explicit',
+        tokenizer_id: 'mock',
+        tokenizer_name: 'mock',
+        approximate: false,
+      }),
+    },
+    macros: {
+      resolve: async (template: string) => ({
+        text: template.replace(/\{\{char\}\}/gi, 'Sara'),
+        diagnostics: [],
+      }),
+    },
     host: { capabilities: { 'uuid-v1': 1 } },
     uuid: { v7: async () => `id-${++serial}` },
     log: { warn: () => {} },
@@ -197,16 +215,18 @@ function fixture() {
     registerInterceptor: (cb: typeof intercept) => {
       intercept = cb
     },
-    sendToFrontend: (reply: Reply, user: string, opts: { frontendSessionId: string }) => {
+    sendToFrontend: (reply: any, user: string, opts: { frontendSessionId: string }) => {
       expect(user).toBeTruthy()
       expect(opts.frontendSessionId).toBe('only-this-tab')
-      replies.set(reply.request, reply)
+      if (reply?.type === 'progress') progress.push(reply)
+      else replies.set(reply.request, reply)
     },
   }
   register(api as unknown as SpindleAPI)
   return {
     calls,
     db,
+    progress,
     books,
     state,
     async request(command: Command, chat = 'a', user = 'user', request = `req-${++serial}`) {
@@ -576,4 +596,179 @@ test('exportBook append skips duplicates even after editing era and text, and sa
   })
   if (!('book' in secondAppend)) throw new Error('Expected second append')
   expect(secondAppend.book).toMatchObject({ count: 0, skipped: 1 })
+})
+
+test('multi-wave tapestry generation handles >6 entries with live progress, avoidTitles, and shared Undo batch', async () => {
+  const f = fixture()
+  let n = 0
+  f.state.raw = async (input: any) => {
+    const sys: string = input.messages[0].content
+    const even = sys.match(
+      /Write exactly (\d+) new (?:entry|entries) for EACH of these categories only: (.+?) \(/,
+    )
+    const uneven = sys.match(/exact per-category counts: ([^.]+)\./)
+    const entries: any[] = []
+    if (even) {
+      for (const c of even[2].split(', ')) {
+        for (let i = 0; i < Number(even[1]); i++) {
+          n++
+          entries.push({
+            category: c,
+            title: `Tapestry ${c} ${n}`,
+            text: `Detailed lore number ${n}.`,
+            keywords: [`k${n}`],
+          })
+        }
+      }
+    } else if (uneven) {
+      for (const part of uneven[1].split(', ')) {
+        const [cnt, c] = part.trim().split(' ')
+        for (let i = 0; i < Number(cnt); i++) {
+          n++
+          entries.push({
+            category: c,
+            title: `Tapestry ${c} ${n}`,
+            text: `Detailed lore number ${n}.`,
+            keywords: [`k${n}`],
+          })
+        }
+      }
+    }
+    return { content: JSON.stringify({ entries }) }
+  }
+  const res = await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: {
+      ...brief,
+      categories: ['history', 'characters', 'groups'],
+      perCategory: 4,
+      entryTokens: 250,
+    },
+  })
+  if (!('snapshot' in res)) throw new Error('Expected tapestry generation')
+  expect(res.snapshot.world.entries).toHaveLength(12)
+  expect(f.calls.length).toBe(2)
+  expect(f.progress.length).toBeGreaterThanOrEqual(2)
+  const wave2Payload = JSON.parse(f.calls[1].messages[1].content)
+  expect(wave2Payload.avoidTitles.history).toHaveLength(2)
+  const batchId = res.snapshot.world.entries[0].batch!
+  expect(res.snapshot.world.entries.every((e) => e.batch === batchId)).toBe(true)
+  const undone = await f.request({ type: 'undo', revision: res.snapshot.world.revision, batch: batchId })
+  if (!('snapshot' in undone)) throw new Error('Expected undo')
+  expect(undone.snapshot.world.entries).toHaveLength(0)
+})
+
+test('enforce lengthMode triggers targeted expansion when entry is far below target tokens and resolves Lumiverse macros', async () => {
+  const f = fixture()
+  let step = 0
+  f.state.raw = async () => {
+    step++
+    if (step === 1) {
+      return {
+        content: JSON.stringify({
+          entries: [{ category: 'history', title: 'Short Event', text: 'Too short.', keywords: ['short'] }],
+        }),
+      }
+    }
+    return {
+      content: JSON.stringify({
+        entries: [
+          {
+            category: 'history',
+            title: 'Short Event',
+            text: 'Expanded deep lore about Sara and the salt crossing. '.repeat(25).trim(),
+            keywords: ['short'],
+          },
+        ],
+      }),
+    }
+  }
+  const res = await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: {
+      ...brief,
+      entryTokens: 300,
+      lengthMode: 'enforce',
+      customPreset: 'Write world history involving {{char}}.',
+    },
+  })
+  if (!('snapshot' in res)) throw new Error('Expected enforced generation')
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[0].messages[0].content).toContain('Write world history involving Sara.')
+  expect(res.snapshot.world.entries[0].tokens!).toBeGreaterThan(200)
+})
+
+test('matches length-repaired entries by identity even when reordered, enforces strict ceiling, and preserves wave 1 on concurrent edit', async () => {
+  const f = fixture()
+  let step = 0
+  f.state.raw = async () => {
+    step++
+    if (step === 1) {
+      return {
+        content: JSON.stringify({
+          entries: [
+            {
+              category: 'history',
+              title: 'Alpha Event',
+              text: 'Long text '.repeat(40).trim(),
+              keywords: ['alpha'],
+            },
+            {
+              category: 'characters',
+              title: 'Beta Person',
+              text: 'Long bio '.repeat(40).trim(),
+              keywords: ['beta'],
+            },
+          ],
+        }),
+      }
+    }
+    // Repair returns the two entries in REVERSED order!
+    return {
+      content: JSON.stringify({
+        entries: [
+          {
+            category: 'characters',
+            title: 'Beta Person',
+            text: 'Concise Beta biography.',
+            keywords: ['beta'],
+          },
+          { category: 'history', title: 'Alpha Event', text: 'Concise Alpha history.', keywords: ['alpha'] },
+        ],
+      }),
+    }
+  }
+  const res = await f.request({
+    type: 'generate',
+    revision: 0,
+    brief: {
+      ...brief,
+      categories: ['history', 'characters'],
+      perCategory: 1,
+      entryTokens: 60,
+      lengthMode: 'ceiling',
+    },
+  })
+  if (!('snapshot' in res)) throw new Error('Expected ceiling generation')
+  const alpha = res.snapshot.world.entries.find((e) => e.title === 'Alpha Event')!
+  const beta = res.snapshot.world.entries.find((e) => e.title === 'Beta Person')!
+  expect(alpha.text).toBe('Concise Alpha history.')
+  expect(beta.text).toBe('Concise Beta biography.')
+
+  // saveWorldMeta persists tone, customPreset, and presetRules without bumping revision
+  const metaRes = await f.request({
+    type: 'saveWorldMeta',
+    tone: 'Stormy coast',
+    customPreset: 'Custom coastal preset {{target_tokens}}.',
+    presetRules: [
+      { id: '1', enabled: true, find: 'coastal', replace: 'maritime', isRegex: false, flags: 'g' },
+    ],
+  })
+  expect(metaRes).toHaveProperty('ok', true)
+  const reloaded = await f.request({ type: 'load' })
+  if (!('snapshot' in reloaded)) throw new Error('Expected reload')
+  expect(reloaded.snapshot.world.tone).toBe('Stormy coast')
+  expect(reloaded.snapshot.world.presetRules).toHaveLength(1)
 })

@@ -203,6 +203,22 @@ startBackend({
     get: async (id: string) => profiles.find((p) => p.id === id),
     getModels: async () => [{ id: 'alternate', label: 'Alternate writer' }],
   },
+  tokens: {
+    countText: async (text: string) => ({
+      total_tokens: Math.max(1, Math.ceil(text.trim().length / 4)),
+      model: 'sample-model',
+      modelSource: 'explicit',
+      tokenizer_id: 'demo',
+      tokenizer_name: 'demo',
+      approximate: false,
+    }),
+  },
+  macros: {
+    resolve: async (template: string) => ({
+      text: template.replace(/\{\{char\}\}/gi, 'Mara'),
+      diagnostics: [],
+    }),
+  },
   world_books: {
     getGlobal: async () => [],
     get: async (id: string) => books.find((b) => b.id === id) ?? null,
@@ -228,28 +244,52 @@ startBackend({
       demo.calls.push(input)
       await new Promise((r) => setTimeout(r, demo.delay))
       if (demo.broken) return { content: 'not json' }
-      const reroll = input.messages[0].content.match(
-        /Write exactly 1 fresh replacement entry for the category "([^"]+)"/,
+      const sys: string = input.messages[0].content
+      const reroll = sys.match(/Write exactly 1 fresh replacement entry for the category "([^"]+)"/)
+      const repair = sys.startsWith('Revise ONLY the provided worldbuilding entries')
+      const even = sys.match(
+        /Write exactly (\d+) new (?:entry|entries) for EACH of these categories only: (.+?) \(/,
       )
-      const match = input.messages[0].content.match(/Write exactly (\d+).*categories only: (.+?) \(/)
-      const entries = reroll
-        ? [
-            {
-              category: reroll[1] as Category,
-              title: `Fresh ${example[reroll[1] as Category][0]} · ${demo.calls.length}`,
-              text: `Rerolled lore: ${example[reroll[1] as Category][1]}`,
-              keywords: ['Mara', 'Wardens'],
-            },
-          ]
-        : (match[2].split(', ') as Category[]).flatMap((category) =>
-            Array.from({ length: Number(match[1]) }, (_, i) => ({
-              category,
-              title:
-                example[category][0] + (demo.calls.length > 1 || i ? ` · ${demo.calls.length}.${i + 1}` : ''),
-              text: example[category][1],
-              keywords: ['Mara', 'Wardens'],
-            })),
-          )
+      const uneven = sys.match(/exact per-category counts: ([^.]+)\./)
+      let entries: any[] = []
+      if (repair) {
+        const req = JSON.parse(input.messages[1].content).entriesToRevise
+        entries = req.map((r: any) => ({
+          ...r.entry,
+          text: `${r.entry.text} ${'Details of the river crossing and old guild oaths endure. '.repeat(14)}`.trim(),
+        }))
+      } else if (reroll) {
+        const cat = reroll[1] as Category
+        entries = [
+          {
+            category: cat,
+            title: `Fresh ${example[cat][0]} · ${demo.calls.length}`,
+            text: `Rerolled lore: ${example[cat][1]}`,
+            keywords: ['Mara', 'Wardens'],
+          },
+        ]
+      } else if (even) {
+        entries = (even[2].split(', ') as Category[]).flatMap((category) =>
+          Array.from({ length: Number(even[1]) }, (_, i) => ({
+            category,
+            title:
+              example[category][0] + (demo.calls.length > 1 || i ? ` · ${demo.calls.length}.${i + 1}` : ''),
+            text: example[category][1],
+            keywords: ['Mara', 'Wardens'],
+          })),
+        )
+      } else if (uneven) {
+        entries = uneven[1].split(', ').flatMap((part) => {
+          const [cnt, cat] = part.trim().split(' ')
+          const category = cat as Category
+          return Array.from({ length: Number(cnt) }, (_, i) => ({
+            category,
+            title: `${example[category][0]} · ${demo.calls.length}.${i + 1}`,
+            text: example[category][1],
+            keywords: ['Mara', 'Wardens'],
+          }))
+        })
+      }
       return { content: JSON.stringify({ entries }) }
     },
   },

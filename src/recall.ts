@@ -1,3 +1,4 @@
+import { tailToTokens } from './tokens'
 import type { LlmMessageDTO, InterceptorResultDTO } from 'lumiverse-spindle-types'
 import type { Match, World, Entry } from './world'
 
@@ -19,7 +20,7 @@ export function recall(world: World, turns: string[]): Match[] {
   const context = turns
     .slice(-world.prefs.lookback)
     .reverse()
-    .map((s) => ` ${normalize(s.slice(-8000))} `)
+    .map((s) => ` ${normalize(tailToTokens(s, 2000))} `)
   const pinned: Match[] = []
   const matched: (Match & { score: number })[] = []
   for (const entry of world.entries) {

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { CharacterDTO, LlmMessageDTO } from 'lumiverse-spindle-types'
 import { inject, recall } from '../src/recall'
 import { suggest } from '../src/moments'
-import { generationMessages, rerollMessages } from '../src/generation'
+import { generationMessages, planNextWave, rerollMessages } from '../src/generation'
 import { findBacklinks, findSegments } from '../src/links'
 import { draft, emptyWorld, parseEntries, readBrief, readStored, type Entry, type Brief } from '../src/world'
 
@@ -66,6 +66,7 @@ const brief: Brief = {
   focus: 'The river',
   tone: 'Quiet coastal mystery',
   customPreset: '',
+  presetRules: [],
 }
 const turn = (content: string) => ({ role: 'user', id: '1', content })
 
@@ -149,8 +150,8 @@ test('generation respects inGeneration flag, includeLore, custom context limits,
     {
       ...brief,
       contextTurns: 2,
-      turnChars: 200,
-      cardChars: 500,
+      turnTokens: 50,
+      cardTokens: 125,
       seedId: ivy.id,
       customPreset: 'My custom worldbuilding instructions.',
     },
@@ -164,7 +165,7 @@ test('generation respects inGeneration flag, includeLore, custom context limits,
   expect(parsed.anchorEntry.title).toBe('Ivy Reed')
   expect(parsed.recentTurns).toHaveLength(2)
   expect(parsed.recentTurns[0].text).toBe('Second turn')
-  expect(parsed.character.description.length).toBeLessThanOrEqual(250)
+  expect(parsed.character.description.length).toBeLessThanOrEqual(260)
   // excludedFromGen (inGeneration: false) must NOT appear, while hidden GM canon (inGeneration: true) DOES appear!
   const loreTitles = parsed.establishedLore.map((e: any) => e.title)
   expect(loreTitles).not.toContain('Private Note')
@@ -248,7 +249,8 @@ test('discard bad batches entirely and control IDs, pins and enablement locally'
     expect(() => parseEntries(bad, brief, [])).toThrow(/Nothing was added/)
   }
   expect(() => parseEntries(encode([ivy]), brief, [ivy])).toThrow(/Repeated/)
-  expect(() => readBrief({ ...brief, perCategory: 100 })).toThrow()
+  expect(readBrief({ ...brief, perCategory: 100 }).perCategory).toBe(100)
+  expect(() => readBrief({ ...brief, perCategory: 101 })).toThrow()
   expect(() => readBrief({ ...brief, maxTokens: 100 })).toThrow()
   expect(() => readStored({ ...world, version: 2 })).toThrow()
 })
@@ -295,7 +297,7 @@ test('cardExtras and worldBooks toggles control greetings, examples, tags, and e
   // Enabled with budgets
   const [, onUser] = generationMessages(
     world,
-    { ...brief, cardExtras: true, worldBooks: true, cardExtrasChars: 1000, worldBookBudget: 500 },
+    { ...brief, cardExtras: true, worldBooks: true, cardExtrasTokens: 250, worldBookTokens: 125 },
     [turn('At the river')],
     card,
     wbEntries,
@@ -308,4 +310,108 @@ test('cardExtras and worldBooks toggles control greetings, examples, tags, and e
   expect(on.worldBookLore).toHaveLength(2)
   expect(on.worldBookLore[0].title).toBe('Lantern Law')
   expect(String(onUser.content)).not.toMatch(/SYSTEM_SECRET|POST_SECRET/)
+})
+
+test('migrates legacy character budgets to token budgets and supports prompt macros + regex rules', () => {
+  const legacyV2 = {
+    version: 1,
+    revision: 2,
+    dismissed: '',
+    prefs: { inject: true, suggest: true, lookback: 6, matches: 6 },
+    author: {
+      connection: 'c1',
+      model: '',
+      freedom: 'balanced',
+      recent: true,
+      character: true,
+      turnChars: 1600,
+      loreBudget: 20000,
+      cardChars: 8000,
+      cardExtrasChars: 4000,
+      worldBookBudget: 12000,
+    },
+    entries: [],
+  }
+  const migrated = readStored(legacyV2)
+  expect(migrated.author).toMatchObject({
+    turnTokens: 400,
+    loreTokens: 5000,
+    cardTokens: 2000,
+    cardExtrasTokens: 1000,
+    worldBookTokens: 3000,
+    entryTokens: 250,
+    lengthMode: 'around',
+  })
+
+  const [sys] = generationMessages(
+    world,
+    {
+      ...brief,
+      entryTokens: 600,
+      lengthMode: 'enforce',
+      customPreset:
+        'Write rich lore around {{target_tokens}} tokens ({{min_tokens}}-{{max_tokens}}). Use STYLE_TAG.',
+      presetRules: [
+        { id: '1', enabled: true, find: 'STYLE_TAG', replace: 'chronicle prose', isRegex: false, flags: 'g' },
+        {
+          id: '2',
+          enabled: true,
+          find: 'chronicle\\s+prose',
+          replace: 'vivid chronicle prose',
+          isRegex: true,
+          flags: 'gi',
+        },
+      ],
+    },
+    [turn('At the gate')],
+  )
+  expect(sys.content).toContain('Write rich lore around 600 tokens (480-708). Use vivid chronicle prose.')
+  expect(sys.content).not.toContain('Entry length (Enforced target band:')
+
+  const plan = planNextWave(
+    { history: 100, characters: 100, groups: 100 },
+    ['history', 'characters', 'groups'],
+    6,
+  )
+  expect(plan).toEqual({ counts: { history: 2, characters: 2, groups: 2 }, total: 6 })
+})
+
+test('guards ReDoS regex, escapes $ in macro replacements, preserves rule whitespace, and excludes inGeneration:false from avoidTitles', () => {
+  expect(() =>
+    readBrief({
+      ...brief,
+      presetRules: [
+        { id: 'bad', enabled: true, find: '([a-z]+)+!', replace: 'x', isRegex: true, flags: 'g' },
+      ],
+    }),
+  ).toThrow(/Unsafe backtracking/)
+  // Disabled invalid regex is allowed without failing generation
+  expect(
+    readBrief({
+      ...brief,
+      presetRules: [
+        { id: 'off', enabled: false, find: '[unclosed', replace: 'x', isRegex: true, flags: 'g' },
+      ],
+    }).presetRules,
+  ).toHaveLength(1)
+
+  // Whitespace-sensitive rule and $ in macro value stay literal
+  const [sys, usr] = generationMessages(
+    world,
+    {
+      ...brief,
+      categories: ['groups'],
+      tone: '1920s pulp ($100 ransom, $& gritty)',
+      customPreset: 'Tone: TONE_SLOT — end.',
+      presetRules: [
+        { id: 'r1', enabled: true, find: 'TONE_SLOT', replace: '{{world_tone}}', isRegex: true, flags: 'g' },
+        { id: 'r2', enabled: true, find: ' — ', replace: ' : ', isRegex: false, flags: 'g' },
+      ],
+    },
+    [],
+  )
+  expect(sys.content).toContain('Tone: 1920s pulp ($100 ransom, $& gritty) : end.')
+  // excludedFromGen (category: 'groups', inGeneration: false) must NOT leak into avoidTitles!
+  const avoid = JSON.parse(String(usr.content)).avoidTitles
+  expect(avoid?.groups ?? []).not.toContain('Private Note')
 })

@@ -1,5 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import type { Action, Author, BookResult, Command, Draft, Entry, Result, Snapshot } from '../world'
+import type {
+  Action,
+  Author,
+  BookResult,
+  Command,
+  Draft,
+  Entry,
+  PresetRule,
+  ProgressMessage,
+  Result,
+  Snapshot,
+} from '../world'
 import { IconButton } from './common'
 import { Library, type Filter, type Page } from './library'
 import { Icon } from './icons'
@@ -10,7 +21,7 @@ import { Settings, type ThemeMode } from './settings'
 type Props = {
   chat: string | null
   sequence: number
-  send: (chat: string, command: Command) => Promise<Result>
+  send: (chat: string, command: Command, onProgress?: (p: ProgressMessage) => void) => Promise<Result>
   connections: () => Promise<Connection[]>
   cancel: (chat: string) => void
   indicate: (s: Snapshot['suggestion']) => void
@@ -43,6 +54,7 @@ export function App({
   const [filter, pick] = useState<Filter>('all')
   const [query, search] = useState('')
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<ProgressMessage | null>(null)
   const [reload, reset] = useState(0)
   const main = useRef<HTMLElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
@@ -134,7 +146,16 @@ export function App({
     setError('')
     setNotice(undefined)
     try {
-      const result = await send(chat, { ...action, revision: data.world.revision })
+      setProgress(null)
+      const result = await send(
+        chat,
+        { ...action, revision: data.world.revision },
+        action.type === 'generate'
+          ? (p) => {
+              if (alive.current) setProgress(p)
+            }
+          : undefined,
+      )
       if (!alive.current || !('snapshot' in result)) return
       const next = result.snapshot
       show(next)
@@ -143,9 +164,12 @@ export function App({
         open('library')
         pick('all')
         search('')
+        const partial = 'partial' in result ? result.partial : undefined
         setNotice({
-          message: `${count} ${count === 1 ? 'entry' : 'entries'} added.`,
-          batch: action.type === 'generate' ? next.world.entries[0].batch : undefined,
+          message: partial
+            ? `Saved ${partial.completed} of ${partial.total} entries (${partial.reason === 'stopped' ? 'stopped early' : partial.reason}).`
+            : `${count} ${count === 1 ? 'entry' : 'entries'} added.`,
+          batch: action.type === 'generate' ? next.world.entries[0]?.batch : undefined,
         })
       } else if (action.type === 'reroll') {
         setFocusTarget((prev) => ({ id: action.id, seq: (prev?.seq ?? 0) + 1 }))
@@ -169,6 +193,7 @@ export function App({
     } finally {
       if (alive.current) {
         setBusy(false)
+        setProgress(null)
         if (refreshAfterWrite.current) {
           refreshAfterWrite.current = false
           reset((v) => v + 1)
@@ -185,6 +210,27 @@ export function App({
     )
     void send(chat, { type: 'saveAuthor', author: patch }).catch(() => {
       // Non-fatal: generation will still persist the author settings on submit.
+    })
+  }
+
+  function saveWorldMeta(meta: { tone?: string; customPreset?: string; presetRules?: PresetRule[] }) {
+    if (!chat) return
+    ticket.current++
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            world: {
+              ...prev.world,
+              ...(meta.tone !== undefined ? { tone: meta.tone } : {}),
+              ...(meta.customPreset !== undefined ? { customPreset: meta.customPreset } : {}),
+              ...(meta.presetRules !== undefined ? { presetRules: meta.presetRules } : {}),
+            },
+          }
+        : prev,
+    )
+    void send(chat, { type: 'saveWorldMeta', ...meta }).catch(() => {
+      // Non-fatal: generation will still persist world metadata on submit.
     })
   }
 
@@ -214,6 +260,7 @@ export function App({
     } finally {
       if (alive.current) {
         setBusy(false)
+        setProgress(null)
         if (refreshAfterWrite.current) {
           refreshAfterWrite.current = false
           reset((v) => v + 1)
@@ -344,11 +391,12 @@ export function App({
           <Settings {...{ data, run, exportBook, busy, theme, setTheme }} />
         ) : (
           <Generator
-            {...{ data, seed, busy, connections }}
+            {...{ data, seed, busy, progress, connections }}
             clearSeed={() => setSeed(undefined)}
             generate={(brief) => run({ type: 'generate', brief })}
             cancel={() => cancel(chat)}
             saveAuthor={saveAuthor}
+            saveWorldMeta={saveWorldMeta}
             models={async (connection) => {
               const r = await send(chat, { type: 'models', connection })
               return 'models' in r ? r.models : []

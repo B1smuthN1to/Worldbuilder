@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 2.2.0
+- **Tapestry-scale generation (1–100 entries per category):** Raised the batch limit from 3 to **100 per category** (up to 300 entries total). Large tapestries automatically run in balanced, interwoven waves with live progress bars, cross-wave duplicate prevention, incremental wave saving (so clicking **Stop** preserves completed waves), and one-click **Undo batch**.
+- **Adjustable response length & token enforcement:** Replaced the short-entry cap with configurable **Response length per entry** (`60–2,000` tokens, with *Compact*, *Rich*, *Chronicle*, and *Deep* presets) and three enforcement modes: **Up to / around target**, **Enforce target band** (using Lumiverse’s native tokenizer with automatic refinement for outliers), and **Hard ceiling**.
+- **Prompt variables, Lumiverse macros & regex rules:** Added clickable prompt variables (`{{target_tokens}}`, `{{min_tokens}}`, `{{max_tokens}}`, `{{length_directive}}`, `{{length_blueprint}}`, `{{moment_directive}}`, `{{freedom_directive}}`, `{{world_tone}}`, `{{anchor_directive}}`, `{{categories}}`, `{{entry_count}}`), automatic native Lumiverse macro resolution (`{{char}}`, `{{user}}`, etc.), and optional literal/regex find-and-replace rules—persisted immediately alongside world tone and custom preset edits.
+- **Pure token terminology everywhere:** Migrated all context budgets, entry limits, validation messages, and expanded card counters from characters/words to **tokens** (with automatic seamless migration for existing saved worlds).
+- **Subagent bug-test hardening:** Verified via four parallel functionality, token/regex, UI/UX, and live Chromium stress-test subagents—fixing identity-based length-repair matching, ReDoS & `$`-escape guards on regex rules, strict zero-grace ceiling checks, incremental wave commits, non-English exact token accounting, synced wave estimates, keyboard/caret macro insertion, and WCAG progress-bar contrast.
+
 ## Version 2.1.0
 - **Thinking effort dropdown with `xhigh` and `max`:** Replaced the Thinking effort pills with a clean dropdown supporting `Inherit`, `Off`, `Low`, `Medium`, `High`, `Extra high (xhigh)`, and `Max`, with matching automatic token headroom.
 - **Persistent connection, model & thinking selection:** Your chosen connection, model override, thinking effort, and generator preferences now save immediately when changed and carry over to new chats—no need to reconfigure before every run.

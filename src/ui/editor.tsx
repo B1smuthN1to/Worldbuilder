@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks'
 import type { Category, Draft, Entry } from '../world'
+import { estimateTokens } from '../tokens'
 import { Categories, Row } from './common'
 import { Icon } from './icons'
 
@@ -70,17 +71,20 @@ export function Editor({
             placeholder={placeholders[c]}
           />
         </label>
-        <label>
-          Lore
-          <textarea
-            required
-            value={text}
-            onInput={(e) => setText(e.currentTarget.value)}
-            maxLength={2400}
-            rows={7}
-            placeholder={prompts[c]}
-          />
-        </label>
+        <div>
+          <label>
+            Lore
+            <textarea
+              required
+              value={text}
+              onInput={(e) => setText(e.currentTarget.value)}
+              maxLength={16000}
+              rows={7}
+              placeholder={prompts[c]}
+            />
+          </label>
+          <p class="hint">~{estimateTokens(text).toLocaleString()} / 4,000 tokens</p>
+        </div>
         <div>
           <label>
             Scene keywords

@@ -1,5 +1,6 @@
 import { moments, type Moment, type Suggestion } from './moments'
 import { freedom } from './preset'
+import { CHARS_PER_TOKEN, estimateTokens } from './tokens'
 
 export const categories = ['history', 'characters', 'groups'] as const
 export type Category = (typeof categories)[number]
@@ -8,9 +9,26 @@ export const names = { history: 'History', characters: 'Characters', groups: 'Gr
 export const reasoningModes = ['inherit', 'off', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ReasoningMode = (typeof reasoningModes)[number]
 
+export const lengthModes = ['around', 'enforce', 'ceiling'] as const
+export type LengthMode = (typeof lengthModes)[number]
+
+export type PresetRule = {
+  id: string
+  enabled: boolean
+  find: string
+  replace: string
+  isRegex: boolean
+  flags?: string
+}
+
 export type Lore = { category: Category; title: string; text: string; keywords: string[]; era?: string }
 export type Draft = Lore & { enabled: boolean; pinned: boolean; inGeneration: boolean; era: string }
-export type Entry = Draft & { id: string; origin: 'manual' | 'generated' | 'imported'; batch?: string }
+export type Entry = Draft & {
+  id: string
+  origin: 'manual' | 'generated' | 'imported'
+  batch?: string
+  tokens?: number
+}
 
 export type Preferences = {
   inject: boolean
@@ -27,15 +45,17 @@ export type Author = {
   reasoning: ReasoningMode
   includeLore: boolean
   newInGeneration: boolean
+  entryTokens: number
+  lengthMode: LengthMode
   maxTokens: number
   contextTurns: number
-  turnChars: number
-  loreBudget: number
-  cardChars: number
+  turnTokens: number
+  loreTokens: number
+  cardTokens: number
   cardExtras: boolean
   worldBooks: boolean
-  cardExtrasChars: number
-  worldBookBudget: number
+  cardExtrasTokens: number
+  worldBookTokens: number
 }
 export type Brief = Author & {
   moment: Moment
@@ -47,6 +67,7 @@ export type Brief = Author & {
   seedId?: string
   tone: string
   customPreset: string
+  presetRules: PresetRule[]
 }
 export type World = {
   version: 1
@@ -57,6 +78,7 @@ export type World = {
   dismissed: string
   tone: string
   customPreset: string
+  presetRules: PresetRule[]
 }
 
 export function defaultAuthor(): Author {
@@ -69,15 +91,17 @@ export function defaultAuthor(): Author {
     reasoning: 'inherit',
     includeLore: true,
     newInGeneration: true,
+    entryTokens: 250,
+    lengthMode: 'around',
     maxTokens: 0,
     contextTurns: 12,
-    turnChars: 1200,
-    loreBudget: 16000,
-    cardChars: 6000,
+    turnTokens: 300,
+    loreTokens: 4000,
+    cardTokens: 1500,
     cardExtras: false,
     worldBooks: false,
-    cardExtrasChars: 4000,
-    worldBookBudget: 12000,
+    cardExtrasTokens: 1000,
+    worldBookTokens: 3000,
   }
 }
 
@@ -89,6 +113,7 @@ export function emptyWorld(): World {
     dismissed: '',
     tone: '',
     customPreset: '',
+    presetRules: [],
     prefs: { inject: true, suggest: true, lookback: 6, matches: 6 },
     author: defaultAuthor(),
   }
@@ -115,7 +140,7 @@ export type Action =
   | { type: 'save'; id?: string; entry: Draft }
   | { type: 'delete'; id: string }
   | { type: 'preferences'; prefs: Preferences }
-  | { type: 'worldMeta'; tone: string; customPreset: string }
+  | { type: 'worldMeta'; tone: string; customPreset: string; presetRules?: PresetRule[] }
   | { type: 'dismiss'; key: string }
   | { type: 'generate'; brief: Brief }
   | { type: 'reroll'; id: string }
@@ -135,6 +160,7 @@ export type Command =
   | { type: 'load' }
   | { type: 'models'; connection: string }
   | { type: 'saveAuthor'; author: Partial<Author> }
+  | { type: 'saveWorldMeta'; tone?: string; customPreset?: string; presetRules?: PresetRule[] }
   | (Action & { revision: number })
 export type Request = { request: string; chat: string; command: Command }
 export type Model = { id: string; label: string }
@@ -147,8 +173,18 @@ export type BookResult = {
   attached: boolean
   attachWarning?: string
 }
+export type ProgressMessage = {
+  type: 'progress'
+  request: string
+  chat: string
+  completed: number
+  total: number
+  wave: number
+  waves: number
+  phase?: 'writing' | 'refining'
+}
 export type Result =
-  | { snapshot: Snapshot; previous?: Entry }
+  | { snapshot: Snapshot; previous?: Entry; partial?: { completed: number; total: number; reason: string } }
   | { models: Model[] }
   | { book: BookResult; refreshed?: Snapshot }
   | { ok: true }
@@ -157,23 +193,70 @@ export type Reply = { request: string; chat: string } & (Result | { error: strin
 export function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message)
 }
-function field(input: unknown, max: number, label: string, optional = false): string {
+function idField(input: unknown, max: number, label: string, optional = false): string {
   check(
     typeof input === 'string' && (optional || input.trim()) && input.trim().length <= max,
-    `${label} must be ${optional ? 'at most' : 'between 1 and'} ${max} characters.`,
+    `${label} is invalid or too long.`,
   )
   return input.trim()
+}
+function tokenField(input: unknown, maxTokens: number, label: string, optional = false): string {
+  check(typeof input === 'string', `${label} must be text.`)
+  const trimmed = input.trim()
+  check(optional || trimmed.length > 0, `${label} cannot be empty.`)
+  check(
+    estimateTokens(trimmed) <= maxTokens,
+    `${label} must be at most ${maxTokens.toLocaleString()} tokens.`,
+  )
+  return trimmed
 }
 function numberIn(value: number, min: number, max: number, label = 'Value') {
   check(
     Number.isInteger(value) && value >= min && value <= max,
-    `${label} must be an integer from ${min} to ${max}.`,
+    `${label} must be an integer from ${min.toLocaleString()} to ${max.toLocaleString()}.`,
   )
   return value
 }
 function flag(value: boolean): boolean {
   check(typeof value === 'boolean', 'Invalid toggle value.')
   return value
+}
+const unsafeRegex = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]|(?:\.\*|\.\+){2,}/
+export function isSafeRegex(pattern: string, flags = 'g'): boolean {
+  if (!pattern) return true
+  if (pattern.length > 240 || unsafeRegex.test(pattern)) return false
+  try {
+    new RegExp(pattern, flags)
+    return true
+  } catch {
+    return false
+  }
+}
+export function readPresetRules(raw: unknown): PresetRule[] {
+  if (!raw) return []
+  check(Array.isArray(raw) && raw.length <= 12, 'Use up to 12 prompt rules.')
+  return raw.map((item, idx) => {
+    const r = item as Partial<PresetRule>
+    check(r && typeof r === 'object', 'Invalid prompt rule.')
+    const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim().slice(0, 80) : `rule-${idx}`
+    const find = typeof r.find === 'string' ? r.find : ''
+    const replace = typeof r.replace === 'string' ? r.replace : ''
+    check(find.length <= 240, 'Rule pattern is too long.')
+    check(estimateTokens(replace) <= 400, 'Rule replacement must be at most 400 tokens.')
+    const enabled = flag(r.enabled ?? true)
+    const isRegex = flag(r.isRegex ?? false)
+    const rawFlags = typeof r.flags === 'string' ? r.flags.replace(/[^gimsu]/g, '') : 'g'
+    const flags = [...new Set(rawFlags.split(''))].join('')
+    if (enabled && isRegex && find) {
+      check(!unsafeRegex.test(find), `Unsafe backtracking regex pattern in prompt rule: ${find}`)
+      try {
+        new RegExp(find, flags)
+      } catch {
+        throw new Error(`Invalid regex pattern in prompt rule: ${find}`)
+      }
+    }
+    return { id, enabled, find, replace, isRegex, flags }
+  })
 }
 export function preferences(p: Preferences): Preferences {
   return {
@@ -183,30 +266,71 @@ export function preferences(p: Preferences): Preferences {
     matches: numberIn(p.matches, 1, 20, 'Scene match limit'),
   }
 }
-export function readAuthor(input: Partial<Author> | undefined, requireConnection = false): Author {
+
+type LegacyAuthorInput = Partial<Author> & {
+  turnChars?: number
+  loreBudget?: number
+  cardChars?: number
+  cardExtrasChars?: number
+  worldBookBudget?: number
+}
+
+function migrateBudget(
+  tokenVal: unknown,
+  legacyChars: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof tokenVal === 'number') return tokenVal
+  if (typeof legacyChars === 'number' && Number.isFinite(legacyChars)) {
+    return Math.max(min, Math.min(max, Math.round(legacyChars / CHARS_PER_TOKEN)))
+  }
+  return fallback
+}
+
+export function readAuthor(input: LegacyAuthorInput | undefined, requireConnection = false): Author {
   const base = defaultAuthor()
-  const a = { ...base, ...(input ?? {}) }
+  const raw = input ?? {}
+  const a: Author = {
+    ...base,
+    ...raw,
+    turnTokens: migrateBudget(raw.turnTokens, raw.turnChars, base.turnTokens, 50, 4000),
+    loreTokens: migrateBudget(raw.loreTokens, raw.loreBudget, base.loreTokens, 0, 32000),
+    cardTokens: migrateBudget(raw.cardTokens, raw.cardChars, base.cardTokens, 125, 8000),
+    cardExtrasTokens: migrateBudget(
+      raw.cardExtrasTokens,
+      raw.cardExtrasChars,
+      base.cardExtrasTokens,
+      125,
+      8000,
+    ),
+    worldBookTokens: migrateBudget(raw.worldBookTokens, raw.worldBookBudget, base.worldBookTokens, 0, 32000),
+  }
   check(Object.hasOwn(freedom, a.freedom), 'Choose a valid creative scope.')
   check(reasoningModes.includes(a.reasoning), 'Choose a valid thinking level.')
+  check(lengthModes.includes(a.lengthMode), 'Choose a valid entry length mode.')
   const maxTokens = a.maxTokens === 0 ? 0 : numberIn(a.maxTokens, 256, 65536, 'Max output tokens')
   return {
-    connection: field(a.connection, 200, 'Connection', !requireConnection),
-    model: field(a.model, 300, 'Model ID', true),
+    connection: idField(a.connection, 200, 'Connection', !requireConnection),
+    model: idField(a.model, 300, 'Model ID', true),
     freedom: a.freedom,
     recent: flag(a.recent),
     character: flag(a.character),
     reasoning: a.reasoning,
     includeLore: flag(a.includeLore),
     newInGeneration: flag(a.newInGeneration),
+    entryTokens: numberIn(a.entryTokens, 60, 2000, 'Target tokens per entry'),
+    lengthMode: a.lengthMode,
     maxTokens,
     contextTurns: numberIn(a.contextTurns, 1, 40, 'Recent turns limit'),
-    turnChars: numberIn(a.turnChars, 200, 6000, 'Characters per turn'),
-    loreBudget: numberIn(a.loreBudget, 0, 64000, 'Existing lore budget'),
-    cardChars: numberIn(a.cardChars, 500, 16000, 'Character card budget'),
+    turnTokens: numberIn(a.turnTokens, 50, 4000, 'Tokens per turn'),
+    loreTokens: numberIn(a.loreTokens, 0, 32000, 'Existing lore budget (tokens)'),
+    cardTokens: numberIn(a.cardTokens, 125, 8000, 'Character card budget (tokens)'),
     cardExtras: flag(a.cardExtras),
     worldBooks: flag(a.worldBooks),
-    cardExtrasChars: numberIn(a.cardExtrasChars, 500, 16000, 'Card extras budget'),
-    worldBookBudget: numberIn(a.worldBookBudget, 0, 64000, 'World Books budget'),
+    cardExtrasTokens: numberIn(a.cardExtrasTokens, 125, 8000, 'Card extras budget (tokens)'),
+    worldBookTokens: numberIn(a.worldBookTokens, 0, 32000, 'World Books budget (tokens)'),
   }
 }
 export function readBrief(b: Brief): Brief {
@@ -219,14 +343,15 @@ export function readBrief(b: Brief): Brief {
   return {
     ...author,
     moment: b.moment,
-    elapsed: b.moment === 'skip' ? field(b.elapsed ?? '', 160, 'Time elapsed', true) : '',
-    era: field(b.era ?? '', 80, 'Era label', true),
+    elapsed: b.moment === 'skip' ? tokenField(b.elapsed ?? '', 40, 'Time elapsed', true) : '',
+    era: tokenField(b.era ?? '', 25, 'Era label', true),
     categories: [...new Set(b.categories)],
-    perCategory: numberIn(b.perCategory, 1, 3, 'Entries per category'),
-    focus: field(b.focus ?? '', 2400, 'Writing brief', true),
-    seedId: b.seedId ? field(b.seedId, 160, 'Seed entry', true) : undefined,
-    tone: field(b.tone ?? '', 600, 'World tone', true),
-    customPreset: field(b.customPreset ?? '', 8000, 'Custom writing preset', true),
+    perCategory: numberIn(b.perCategory, 1, 100, 'Entries per category'),
+    focus: tokenField(b.focus ?? '', 800, 'Writing brief', true),
+    seedId: b.seedId ? idField(b.seedId, 160, 'Seed entry', true) : undefined,
+    tone: tokenField(b.tone ?? '', 200, 'World tone', true),
+    customPreset: tokenField(b.customPreset ?? '', 2500, 'Custom writing preset', true),
+    presetRules: readPresetRules(b.presetRules),
   }
 }
 export function draft(input: Partial<Draft> & Lore): Draft {
@@ -235,13 +360,13 @@ export function draft(input: Partial<Draft> & Lore): Draft {
   check(Array.isArray(words) && words.length <= 12, 'Use up to 12 keywords.')
   return {
     category: input.category,
-    title: field(input.title, 120, 'Title'),
-    text: field(input.text, 2400, 'Lore'),
-    keywords: [...new Set(words.map((word) => field(word, 80, 'Keyword')))],
+    title: tokenField(input.title, 40, 'Title'),
+    text: tokenField(input.text, 4000, 'Lore'),
+    keywords: [...new Set(words.map((word) => tokenField(word, 25, 'Keyword')))],
     enabled: flag(input.enabled ?? true),
     pinned: flag(input.pinned ?? false),
     inGeneration: flag(input.inGeneration ?? true),
-    era: field(input.era ?? '', 80, 'Era label', true),
+    era: tokenField(input.era ?? '', 25, 'Era label', true),
   }
 }
 export function identity(e: Lore) {
@@ -254,7 +379,7 @@ export function readStored(raw: unknown): World {
     'This world is unreadable or from another version. No changes were made.',
   )
   const prefs = preferences(w.prefs as Preferences)
-  const author = readAuthor(w.author, false)
+  const author = readAuthor(w.author as LegacyAuthorInput, false)
   const entries: Entry[] = w.entries.map((entry) => {
     check(typeof entry?.id === 'string', 'Invalid stored entry.')
     const normalized = draft(entry)
@@ -263,6 +388,9 @@ export function readStored(raw: unknown): World {
       id: entry.id,
       origin: entry.origin === 'generated' || entry.origin === 'imported' ? entry.origin : 'manual',
       ...(entry.batch ? { batch: entry.batch } : {}),
+      ...(typeof entry.tokens === 'number' && Number.isInteger(entry.tokens) && entry.tokens > 0
+        ? { tokens: entry.tokens }
+        : {}),
     }
   })
   return {
@@ -272,12 +400,15 @@ export function readStored(raw: unknown): World {
     prefs,
     author,
     dismissed: typeof w.dismissed === 'string' ? w.dismissed : '',
-    tone: typeof w.tone === 'string' ? field(w.tone, 600, 'World tone', true) : '',
+    tone: typeof w.tone === 'string' ? tokenField(w.tone, 200, 'World tone', true) : '',
     customPreset:
-      typeof w.customPreset === 'string' ? field(w.customPreset, 8000, 'Custom writing preset', true) : '',
+      typeof w.customPreset === 'string'
+        ? tokenField(w.customPreset, 2500, 'Custom writing preset', true)
+        : '',
+    presetRules: readPresetRules(w.presetRules),
   }
 }
-function extractJsonObject(raw: string): string {
+export function extractJsonObject(raw: string): string {
   // Strip any inline thinking blocks some providers emit when auto-parsing is off.
   const cleaned = raw
     .replace(/<(?:think|thought|thinking)>[\s\S]*?<\/(?:think|thought|thinking)>/gi, '')
@@ -290,23 +421,26 @@ function extractJsonObject(raw: string): string {
   if (start !== -1 && end > start) return cleaned.slice(start, end + 1)
   return cleaned
 }
-export function parseEntries(
+export function parseWaveEntries(
   content: string,
-  b: Pick<Brief, 'categories' | 'perCategory' | 'newInGeneration'>,
+  expectedCounts: Partial<Record<Category, number>>,
+  newInGeneration: boolean,
   existing: Entry[],
   era = '',
 ): Draft[] {
+  const activeCategories = categories.filter((c) => (expectedCounts[c] ?? 0) > 0)
+  const expectedTotal = activeCategories.reduce((sum, c) => sum + (expectedCounts[c] ?? 0), 0)
   try {
     const json = extractJsonObject(content)
     const rows: unknown = JSON.parse(json)?.entries
-    check(Array.isArray(rows) && rows.length === b.perCategory * b.categories.length, 'Wrong entry count.')
+    check(Array.isArray(rows) && rows.length === expectedTotal, 'Wrong entry count.')
     const seen = new Set(existing.map(identity))
     const entries = rows.map((row) => {
       const e = draft({
         ...(row as Lore),
         enabled: true,
         pinned: false,
-        inGeneration: b.newInGeneration,
+        inGeneration: newInGeneration,
         era,
       })
       check(e.keywords.length > 0, 'Missing keywords.')
@@ -314,8 +448,9 @@ export function parseEntries(
       seen.add(identity(e))
       return e
     })
-    for (const c of b.categories)
-      check(entries.filter((e) => e.category === c).length === b.perCategory, `Wrong count for ${c}.`)
+    for (const c of activeCategories) {
+      check(entries.filter((e) => e.category === c).length === expectedCounts[c], `Wrong count for ${c}.`)
+    }
     return entries
   } catch (e) {
     const detail = e instanceof SyntaxError ? 'Expected JSON.' : (e as Error).message
@@ -323,4 +458,14 @@ export function parseEntries(
       `Could not use the model response. ${detail} Nothing was added. Try a smaller batch or another model.`,
     )
   }
+}
+export function parseEntries(
+  content: string,
+  b: Pick<Brief, 'categories' | 'perCategory' | 'newInGeneration'>,
+  existing: Entry[],
+  era = '',
+): Draft[] {
+  const expected: Partial<Record<Category, number>> = {}
+  for (const c of b.categories) expected[c] = b.perCategory
+  return parseWaveEntries(content, expected, b.newInGeneration, existing, era)
 }

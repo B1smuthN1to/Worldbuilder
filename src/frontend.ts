@@ -6,7 +6,7 @@ import type { ThemeMode } from './ui/settings'
 import styles from './ui/style.css' with { type: 'text' }
 import valley from './ui/valley.svg' with { type: 'text' }
 import valleyDark from './ui/valley-dark.svg' with { type: 'text' }
-import type { Command, Reply, Result, Snapshot } from './world'
+import type { Command, ProgressMessage, Reply, Result, Snapshot } from './world'
 
 declare const __WB_FONTS__: string
 const THEME_KEY = 'worldbuilder:theme'
@@ -124,27 +124,63 @@ export function setup(ctx: SpindleFrontendContext) {
     if (scroller) scroller.scrollTo(0, 0)
   }
 
-  const pending = new Map<string, { chat: string; generation: boolean; finish: (r?: Reply) => void }>()
+  const pending = new Map<
+    string,
+    {
+      chat: string
+      generation: boolean
+      stale?: boolean
+      onProgress?: (p: ProgressMessage) => void
+      bump?: () => void
+      finish: (r?: Reply) => void
+    }
+  >()
   const unsubscribe = ctx.onBackendMessage((payload) => {
-    const r = payload as Reply
+    const msg = payload as Reply | ProgressMessage
+    if (!msg || typeof msg !== 'object') return
+    if ('type' in msg && msg.type === 'progress') {
+      const task = pending.get(msg.request)
+      if (task && task.chat === msg.chat) {
+        task.bump?.()
+        task.onProgress?.(msg)
+      }
+      return
+    }
+    const r = msg as Reply
     const task = pending.get(r?.request)
-    if (task && task.chat === r.chat) task.finish(r)
+    if (task && task.chat === r.chat) {
+      const wasStale = Boolean(task.stale)
+      task.finish(r)
+      if (wasStale && 'snapshot' in r && r.chat === chat) {
+        sequence++
+        draw()
+      }
+    }
   })
-  function send(chat: string, command: Command): Promise<Result> {
+  function send(chat: string, command: Command, onProgress?: (p: ProgressMessage) => void): Promise<Result> {
     const uuid = ctx.uuid
     if (!uuid || (ctx.host.capabilities['frontend-uuid-v1'] ?? 0) < 1)
       return Promise.reject(new Error('Update Lumiverse to use frontend UUIDs.'))
     return new Promise((resolve, reject) => {
       const request = uuid.v4()
       const generation = command.type === 'generate' || command.type === 'reroll'
-      const timeoutMs = generation ? 160000 : command.type === 'exportBook' ? 120000 : 25000
-      const timer = setTimeout(() => {
+      const timeoutMs = generation ? 195000 : command.type === 'exportBook' ? 120000 : 25000
+      let timer = setTimeout(() => {
         if (generation) stop(chat, request)
         pending.get(request)?.finish()
       }, timeoutMs)
+      const bump = () => {
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          if (generation) stop(chat, request)
+          pending.get(request)?.finish()
+        }, timeoutMs)
+      }
       pending.set(request, {
         chat,
         generation,
+        onProgress,
+        bump,
         finish(r) {
           pending.delete(request)
           clearTimeout(timer)
@@ -232,7 +268,10 @@ export function setup(ctx: SpindleFrontendContext) {
     updateScrollMode()
     const next = ctx.getActiveChat().chatId
     if (chat !== next) {
-      if (chat) cancel(chat)
+      if (chat) {
+        for (const p of pending.values()) if (p.chat === chat) p.stale = true
+        cancel(chat)
+      }
       chat = next
       indicate(null)
     }
