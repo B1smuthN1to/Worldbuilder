@@ -22,7 +22,14 @@ export type PresetRule = {
 }
 
 export type Lore = { category: Category; title: string; text: string; keywords: string[]; era?: string }
-export type Draft = Lore & { enabled: boolean; pinned: boolean; inGeneration: boolean; era: string }
+export type Folder = { id: string; name: string; color: string }
+export type Draft = Lore & {
+  folderId?: string
+  enabled: boolean
+  pinned: boolean
+  inGeneration: boolean
+  era: string
+}
 export type Entry = Draft & {
   id: string
   origin: 'manual' | 'generated' | 'imported'
@@ -64,6 +71,7 @@ export type Brief = Author & {
   focus: string
   perCategory: number
   categories: Category[]
+  folderId?: string
   seedId?: string
   tone: string
   customPreset: string
@@ -73,6 +81,7 @@ export type World = {
   version: 1
   revision: number
   entries: Entry[]
+  folders: Folder[]
   prefs: Preferences
   author: Author
   dismissed: string
@@ -110,6 +119,7 @@ export function emptyWorld(): World {
     version: 1,
     revision: 0,
     entries: [],
+    folders: [],
     dismissed: '',
     tone: '',
     customPreset: '',
@@ -132,6 +142,7 @@ export type Snapshot = {
   warning: string
 }
 export type BulkPatch = {
+  folderId?: string | null
   enabled?: boolean
   inGeneration?: boolean
   pinned?: boolean
@@ -139,6 +150,8 @@ export type BulkPatch = {
 export type Action =
   | { type: 'save'; id?: string; entry: Draft }
   | { type: 'delete'; id: string }
+  | { type: 'saveFolder'; id?: string; name: string; color: string }
+  | { type: 'deleteFolder'; id: string }
   | { type: 'preferences'; prefs: Preferences }
   | { type: 'worldMeta'; tone: string; customPreset: string; presetRules?: PresetRule[] }
   | { type: 'dismiss'; key: string }
@@ -147,7 +160,7 @@ export type Action =
   | { type: 'restore'; entry: Entry }
   | { type: 'bulk'; ids: string[]; patch: BulkPatch }
   | { type: 'undo'; batch: string }
-  | { type: 'import'; entries: Draft[] }
+  | { type: 'import'; entries: Draft[]; folders?: Folder[] }
   | {
       type: 'exportBook'
       mode: 'create' | 'append'
@@ -348,17 +361,36 @@ export function readBrief(b: Brief): Brief {
     categories: [...new Set(b.categories)],
     perCategory: numberIn(b.perCategory, 1, 100, 'Entries per category'),
     focus: tokenField(b.focus ?? '', 800, 'Writing brief', true),
+    folderId: b.folderId,
     seedId: b.seedId ? idField(b.seedId, 160, 'Seed entry', true) : undefined,
     tone: tokenField(b.tone ?? '', 200, 'World tone', true),
     customPreset: tokenField(b.customPreset ?? '', 2500, 'Custom writing preset', true),
     presetRules: readPresetRules(b.presetRules),
   }
 }
+export const folderNameLimit = 60
+export function folderKey(name: string) {
+  return name.trim().normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')
+}
+export function readFolder(input: Folder): Folder {
+  const id = idField(input?.id, 160, 'Folder ID')
+  const name = idField(input.name, folderNameLimit, 'Folder name')
+  check(typeof input.color === 'string' && /^#[0-9a-f]{6}$/i.test(input.color), 'Invalid folder color.')
+  return { id, name, color: input.color.toLowerCase() }
+}
+export function readFolders(raw: unknown = []): Folder[] {
+  check(Array.isArray(raw), 'Invalid folder list.')
+  const folders = raw.map(readFolder)
+  check(new Set(folders.map((f) => f.id)).size === folders.length, 'Duplicate folder ID.')
+  check(new Set(folders.map((f) => folderKey(f.name))).size === folders.length, 'Duplicate folder name.')
+  return folders
+}
 export function draft(input: Partial<Draft> & Lore): Draft {
   check(input && categories.includes(input.category), 'Use history, characters or groups.')
   const words = input.keywords ?? []
   check(Array.isArray(words) && words.length <= 12, 'Use up to 12 keywords.')
   return {
+    ...(input.folderId !== undefined ? { folderId: idField(input.folderId, 160, 'Folder ID') } : {}),
     category: input.category,
     title: tokenField(input.title, 40, 'Title'),
     text: tokenField(input.text, 4000, 'Lore'),
@@ -380,9 +412,12 @@ export function readStored(raw: unknown): World {
   )
   const prefs = preferences(w.prefs as Preferences)
   const author = readAuthor(w.author as LegacyAuthorInput, false)
+  const folders = readFolders(w.folders)
+  const folderIds = new Set(folders.map((f) => f.id))
   const entries: Entry[] = w.entries.map((entry) => {
     check(typeof entry?.id === 'string', 'Invalid stored entry.')
     const normalized = draft(entry)
+    if (normalized.folderId && !folderIds.has(normalized.folderId)) delete normalized.folderId
     return {
       ...normalized,
       id: entry.id,
@@ -397,6 +432,7 @@ export function readStored(raw: unknown): World {
     version: 1,
     revision: w.revision!,
     entries,
+    folders,
     prefs,
     author,
     dismissed: typeof w.dismissed === 'string' ? w.dismissed : '',
@@ -438,6 +474,7 @@ export function parseWaveEntries(
     const entries = rows.map((row) => {
       const e = draft({
         ...(row as Lore),
+        folderId: undefined,
         enabled: true,
         pinned: false,
         inGeneration: newInGeneration,

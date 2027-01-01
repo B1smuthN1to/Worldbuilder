@@ -14,7 +14,7 @@ You can leave plenty of room for discovery. When a familiar name comes up, World
 
 *Who runs the ferry now?*
 
-![Worldbuilder’s illustrated lore library, time-skip generator, and prompt preview](docs/worldbuilder.png)
+![Worldbuilder’s illustrated lore library, connected lore generator, and prompt preview](docs/worldbuilder.png)
 
 ![Worldbuilder in dark mode — moonlit Amber Vale library, generator, and appearance settings](docs/worldbuilder-dark.png)
 
@@ -36,25 +36,41 @@ Use a current Lumiverse build with Spindle frontend/backend UUIDs, user storage,
 
 As the server owner or admin, [download the repository ZIP](https://github.com/B1smuthN1to/Worldbuilder/archive/refs/heads/main.zip) and extract it. Copy `spindle.json`, `dist/`, and `licenses/` from the extracted folder into `{DATA_DIR}/extensions/worldbuilder/`. The compiled bundles are included; no build is needed.
 
-Alternatively, if you already have the packaged `Worldbuilder-2.2.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
+Alternatively, if you already have the packaged `Worldbuilder-2.3.0.zip`, extract it directly into `{DATA_DIR}/extensions/`. In either case, check that the manifest is at `{DATA_DIR}/extensions/worldbuilder/spindle.json`, then select **Extensions → Add Extension → Import Local**. Grant permissions and enable the extension.
 
 </details>
 
 ## Using it
 
-- **Add or duplicate an entry:** Choose History, Characters, or Groups and enter a title, lore, optional comma-separated keywords, and an optional **Era / chapter** tag. Click any card to expand it. Use the pencil to edit, move, or delete it, or click **Duplicate** on an expanded card to branch a copy.
-- **Control chat prompt vs. generation context independently:** Each entry has three independent controls:
-  - **Enabled** (switch): whether the entry can enter the chat story prompt.
-  - **Pin** (pin icon): always include in the chat prompt while enabled.
-  - **Include in lore generation** (layers icon & editor switch): whether this fact is sent as established canon when generating new lore. Turn it off on any card—or turn off **Include new entries in future generation** in the generator—to keep specific facts out of future generation calls.
-- **Generate lore & Thinking control:** Pick a saved connection, leave the model override blank or browse/enter a different model ID, and choose a **Thinking effort** from the dropdown (`Inherit`, `Off`, `Low`, `Medium`, `High`, `Extra high (xhigh)`, or `Max`). Your chosen connection, model override, and thinking effort save automatically across chats—even before running a generation. Your saved chat connection is never modified.
-- **Story moments, World Tone & Idea Sparks:** Choose **Opening**, **Ongoing scene**, **Time skip**, or **Capture canon** (which distills already-mentioned details from recent chat turns). Add an optional **World tone & lens** saved per chat, click **Idea sparks** (with **Shuffle**) for quick prompts, and optionally customize the base writing preset under **Customize writing preset, macros & regex rules** using clickable prompt variables (`{{target_tokens}}`, `{{min_tokens}}`, `{{max_tokens}}`, `{{length_directive}}`, `{{length_blueprint}}`, plus native Lumiverse macros like `{{char}}` / `{{user}}`) and optional literal or regex find/replace rules.
-- **Token & context limits:** Expand **Token & context limits** in the generator to configure **Max output tokens** (`0` = Auto with reasoning headroom, or `256–65,536` with quick `Auto / 4k / 8k / 16k` presets), **Recent turns** (`1–40`), **Chars per turn** (`200–6,000`), **Existing lore budget** (`0–64,000` chars), and **Character card budget** (`500–16,000` chars), **Card extras budget** (`500–16,000` chars for optional greetings, example dialogue, creator notes, and tags), and **World Books budget** (`0–64,000` chars for optional character-attached and global Lumiverse World Books).
-- **Weave, Reroll & Cross-links:** Expand any entry to click highlighted **cross-links** and **Mentioned by** backlinks, click **Weave from this** to anchor new generations directly to that entry, or click **Reroll** to replace just that single entry in place (with **Undo reroll**).
-- **Timeline, filters & bulk actions:** Toggle **Era timeline** view to group entries by chapter/era, filter by status (`In scene`, `Pinned`, `In gen`, `Excluded from gen`, `Disabled`), or open **Bulk actions** to enable/disable or include/exclude all visible entries in one click.
-- **Suggestions & Results:** Opening and time-skip cues appear as dismissible suggestions and never call the model automatically. Valid batches become active immediately with **Undo batch**. Thinking models receive expanded token headroom; if a model exhausts its budget on thinking or returns an empty non-streaming reply, Worldbuilder automatically retries once with reasoning turned off (or via streaming) before reporting the provider stop reason.
-- **Appearance (Light / Dark / Auto):** Use the sun/moon button in the header for a quick switch, or choose **Auto**, **Light**, or **Dark** under **Prompt & settings**. Auto follows your Lumiverse or system theme and persists across chats.
-- **Native World Book & JSON Export / Import:** Compile a chat’s lore into a **Lumiverse World Book** under **Prompt & settings**—either appending onto an existing lorebook attached to the character card (skipping duplicates) or creating a new World Book (with optional auto-attach to the character)—or export/import validated JSON backups.
+### Find and edit lore
+
+- Choose **All**, **History**, **Characters**, or **Groups**. The category you select is the starting category for both **Add entry** and **Generate lore**. Open a card to read the full entry, follow cross-links and **Mentioned by** links, or **Duplicate** it. The pencil opens the editor, where you can also move or delete the entry.
+- **Search** titles, text, eras and keywords. Combine search with **Any status** → **In scene**, **Pinned**, **In generation**, **Not in generation**, or **Disabled**. Category counts reflect the current folder, search and status. **Clear** resets all filters. Use the clock to group dated entries by era, or **Bulk actions** to change only the visible results. Back navigation keeps your filters and timeline view.
+- Each entry has independent controls. The **switch** allows it into the chat prompt, the **pin** keeps it there while enabled, and the **layers** icon controls whether it can inform future lore generation. Disabling an entry in chat does not exclude it from generation.
+- **Preview** shows the entries matching the current scene and why they matched. Select a title to jump to its card, or **Read the inserted text** to see the full block. Use the sliders in the header for **Prompt & settings** to pause injection, adjust matching, and control suggestions.
+
+### Organize entries in folders
+
+![Color-coded folders in World entries and the folder editor](docs/folders.png)
+
+- Select the **New folder** icon (folder with a plus) beside **World entries**. Name it and choose a swatch or a custom color. The pencil beside a folder lets you rename, recolor or delete it. Deleting a folder moves its entries to **Unfiled**.
+- Select a folder to see its entries across categories. **Add entry** and **Generate lore** default to that folder. Choose **All folders** to see everything again.
+- Change **Folder** in an entry’s editor, or filter the library and choose **Bulk actions → Move visible entries to**. Check the count before selecting **Move**. Each entry belongs to at most one folder.
+- Folders are per chat. They organize the library without changing prompt matching or which entries the model can use.
+
+### Generate lore
+
+1. Check the **Writing model** summary. Expand it to change the saved connection, **Browse models** or enter a model ID, and select **Thinking effort**. These preferences save automatically across chats without modifying your chat connection.
+2. Choose **Opening**, **Ongoing scene**, **Time skip**, or **Capture canon**. Opening and time-skip cues prefill the form; they never call the model automatically. Write a brief or expand **Idea sparks**. The optional **World tone & lens** is saved per chat. To anchor a generation to one entry, use **Weave from this** on its expanded card.
+3. Under **What to create**, choose categories and 1–100 entries per category. Set **Tokens per entry** (60–2,000) and **Length enforcement**: **Flexible** aims for a target, **Target band** refines outliers, and **Hard ceiling** caps length. Use **Include new entries in future generation** to control the layers switch on generated entries.
+4. Check **Story context** for sources sent to the model. **Token & context limits** controls recent turns, per-source token budgets and maximum output per wave (`0` = Auto or `256–65,536` tokens). **Writing preset & rules** contains the editable preset, clickable variables such as `{{target_tokens}}`, Lumiverse macros like `{{char}}` and `{{user}}`, and literal or regex replacements. If a field needs correction, use the message above Generate to jump to it.
+5. Large batches run in waves. **Stop** preserves completed waves; **Undo batch** removes the batch. To replace one entry instead, choose **Reroll** on its card. You can stop a reroll while it runs or use **Undo reroll** after it finishes.
+
+### Appearance and backups
+
+Use the sun/moon button for a quick theme switch. Under **Prompt & settings**, choose **Auto**, **Light**, or **Dark** across chats. Auto follows Lumiverse or your system theme.
+
+In the same panel, expand **Export to Lumiverse World Book** to append lore to an attached book (skipping duplicates) or create a new one and optionally attach it to the character. **JSON backup** preserves entries, switches, folders and colors. Importing into another chat merges folders by name, keeps existing colors and skips duplicate entries. Older backups without folders still work.
 
 ## How lore enters a story
 
@@ -66,7 +82,7 @@ One labeled system message is inserted immediately before marked chat history, f
 
 The wording in `src/preset.ts` starts with evidence, asks for connected causes and consequences, and ends with a continuity check. A past event should leave a trace, a character should have an obligation, and a community should have its own interests. An opening builds the past; an ongoing scene adds depth without moving time; a skip contrasts what changed with what endured. Each record should stand on its own because only some will be recalled. You can read the creative preset in the generator. `src/generation.ts` appends precise category counts and a JSON output contract.
 
-The separate **worldbuilding provider** receives your brief, enabled lore (up to 16,000 title/body characters, prioritizing pins and matches), and by default up to 12 recent visible non-system turns (last 1,200 characters each) plus the main character's name, description, personality and scenario. Turn off either context source in the form. Hidden messages, alternate swipes, raw presets, creator notes and card system instructions are not supplied. Pausing prompt injection does not turn off context for an explicit generation. The **chat provider** receives the selected lore with the story prompt. Lumiverse handles credentials. No host data is sent to a third-party service by the UI; fonts and artwork are local.
+The separate **worldbuilding provider** receives your brief, selected anchor if any, and by default up to 4,000 tokens of lore marked for generation, 12 recent visible non-system turns (up to 300 tokens each), and the main character’s name, description, personality and scenario. You can turn off these sources independently under **Story context**. Eligible titles may also be sent to avoid duplicates. Card extras (including greetings, example dialogue, creator notes and tags) and character-attached or global World Books are opt-in. Pausing prompt injection does not turn off context for an explicit generation. The **chat provider** receives the selected lore with the story prompt. Lumiverse handles credentials. No host data is sent to a third-party service by the UI; fonts and artwork are local.
 
 | Spindle permission | Use |
 | --- | --- |

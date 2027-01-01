@@ -772,3 +772,88 @@ test('matches length-repaired entries by identity even when reordered, enforces 
   expect(reloaded.snapshot.world.tone).toBe('Stormy coast')
   expect(reloaded.snapshot.world.presetRules).toHaveLength(1)
 })
+
+test('folders are local to the chat, validated, and removable without changing lore or prompt matches', async () => {
+  const f = fixture()
+  const create = { type: 'saveFolder', revision: 0, name: '  The Coast ', color: '#AAbbCC' } as const
+  expect(await f.request({ ...create, name: ' ' })).toHaveProperty('error')
+  expect(await f.request({ ...create, color: 'red' })).toHaveProperty('error')
+  const created = await f.request(create)
+  if (!('snapshot' in created)) throw new Error('Expected folder')
+  const [folder] = created.snapshot.world.folders
+  expect(folder).toMatchObject({ name: 'The Coast', color: '#aabbcc' })
+  expect(await f.request({ ...create, revision: 1, name: 'the  coast' })).toHaveProperty('error')
+  const entry = { ...note, folderId: folder.id }
+  expect(await f.request({ type: 'save', revision: 0, entry }, 'other')).toHaveProperty('error')
+  const saved = await f.request({ type: 'save', revision: 1, entry })
+  if (!('snapshot' in saved)) throw new Error('Expected saved entry')
+  const [original] = saved.snapshot.world.entries
+  expect(original.folderId).toBe(folder.id)
+  const updated = await f.request({ ...create, id: folder.id, revision: 2, name: 'Salt', color: '#ed5566' })
+  if (!('snapshot' in updated)) throw new Error('Expected updated folder')
+  expect(updated.snapshot.world.folders).toEqual([{ id: folder.id, name: 'Salt', color: '#ed5566' }])
+  expect(updated.snapshot.world.entries[0]).toEqual(original)
+  expect(
+    await f.request({ type: 'bulk', revision: 3, ids: [original.id], patch: { folderId: 'missing' } }),
+  ).toHaveProperty('error')
+  const prompt = await f.run()
+  const removed = await f.request({ type: 'deleteFolder', revision: 3, id: folder.id })
+  if (!('snapshot' in removed)) throw new Error('Expected deletion')
+  expect(removed.snapshot.world.folders).toEqual([])
+  const { folderId, ...unfiled } = original
+  expect(removed.snapshot.world.entries).toEqual([unfiled])
+  expect(await f.run()).toEqual(prompt)
+})
+
+test('folder backups remap IDs, keep local colors and reject missing references atomically', async () => {
+  const f = fixture()
+  const existing = await f.request({ type: 'saveFolder', name: 'Coast', color: '#334455', revision: 0 })
+  if (!('snapshot' in existing)) throw new Error('Expected folder')
+  const [local] = existing.snapshot.world.folders
+  const folders = [
+    { id: 'away', name: 'coast', color: '#eeeeee' },
+    { id: local.id, name: 'Hills', color: '#ffbb22' },
+  ]
+  const entries = [
+    { ...note, folderId: 'away' },
+    { ...note, title: 'High road', folderId: local.id },
+  ]
+  expect(
+    await f.request({
+      type: 'import',
+      revision: 1,
+      folders,
+      entries: [...entries, { ...note, folderId: 'missing' }],
+    }),
+  ).toHaveProperty('error')
+  const result = await f.request({ type: 'import', revision: 1, folders, entries })
+  if (!('snapshot' in result)) throw new Error('Expected folder import')
+  const w = result.snapshot.world
+  expect(w.folders).toHaveLength(2)
+  expect(w.folders[0]).toEqual(local)
+  expect(w.folders[1]).toMatchObject({ name: 'Hills', color: '#ffbb22' })
+  expect(w.folders[1].id).not.toBe(local.id)
+  expect(w.entries.map((e) => e.folderId)).toEqual(w.folders.map((f) => f.id))
+})
+
+test('generation and reroll use the local folder, not a model-supplied folder', async () => {
+  const f = fixture()
+  const result = await f.request({ type: 'saveFolder', name: 'Private notes', color: '#abcdef', revision: 0 })
+  if (!('snapshot' in result)) throw new Error('Expected folder')
+  const folderId = result.snapshot.world.folders[0].id
+  const gen = { type: 'generate', revision: 1, brief: { ...brief, folderId } } as const
+  expect(await f.request({ ...gen, brief: { ...brief, folderId: 'missing' } })).toHaveProperty('error')
+  expect(f.calls).toHaveLength(0)
+  f.state.raw = async () => ({ content: JSON.stringify({ entries: [{ ...note, folderId: 'fake' }] }) })
+  const generated = await f.request(gen)
+  if (!('snapshot' in generated)) throw new Error('Expected batch')
+  const [entry] = generated.snapshot.world.entries
+  expect(entry.folderId).toBe(folderId)
+  f.state.raw = async () => ({
+    content: JSON.stringify({ entries: [{ ...note, title: 'Moor', folderId: 'fake' }] }),
+  })
+  const rerolled = await f.request({ type: 'reroll', revision: 2, id: entry.id })
+  if (!('snapshot' in rerolled)) throw new Error('Expected reroll')
+  expect(rerolled.snapshot.world.entries[0]).toMatchObject({ title: 'Moor', folderId })
+  expect(JSON.stringify(f.calls.map((c) => c.messages))).not.toContain('Private notes')
+})

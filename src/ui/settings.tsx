@@ -1,8 +1,16 @@
 import { useState } from 'preact/hooks'
-import { Row, Stepper } from './common'
+import { Disclosure, Row, Stepper } from './common'
 import { Icon, type IconName } from './icons'
-import { formatLore } from '../recall'
-import { draft, type Action, type BookResult, type Draft, type Snapshot } from '../world'
+import { PromptPreview } from './preview'
+import {
+  draft,
+  readFolders,
+  type Folder,
+  type Action,
+  type BookResult,
+  type Draft,
+  type Snapshot,
+} from '../world'
 
 export type ThemeMode = 'auto' | 'light' | 'dark'
 const themes: Array<{ id: ThemeMode; label: string; icon: IconName }> = [
@@ -11,8 +19,8 @@ const themes: Array<{ id: ThemeMode; label: string; icon: IconName }> = [
   { id: 'dark', label: 'Dark', icon: 'moon' },
 ]
 
-function download(entries: Draft[]) {
-  const json = JSON.stringify({ version: 1, entries: entries.map(draft) }, null, 2)
+function download(entries: Draft[], folders: Folder[]) {
+  const json = JSON.stringify({ version: 1, folders, entries: entries.map(draft) }, null, 2)
   const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
   const link = document.createElement('a')
   link.href = url
@@ -41,9 +49,9 @@ export function Settings({
   theme: ThemeMode
   setTheme: (next: ThemeMode) => void
 }) {
-  const { prefs, entries } = data.world
+  const { prefs, entries, folders } = data.world
   const [fileError, setError] = useState('')
-  const [pending, setPending] = useState<Draft[]>()
+  const [pending, setPending] = useState<{ entries: Draft[]; folders: Folder[] }>()
   const hasAttached = data.attachedBooks.length > 0
   const [bookMode, setBookMode] = useState<'create' | 'append'>(hasAttached ? 'append' : 'create')
   const [targetBookId, setTargetBookId] = useState(data.attachedBooks[0]?.id ?? '')
@@ -64,10 +72,12 @@ export function Settings({
     setError('')
     try {
       const json = JSON.parse(await file.text())
-      if (json?.version !== 1 || !Array.isArray(json.entries) || !json.entries.length) throw new Error()
-      setPending(json.entries.map(draft))
+      if (json?.version !== 1 || !Array.isArray(json.entries)) throw new Error()
+      const folders = readFolders(json.folders)
+      if (!json.entries.length && !folders.length) throw new Error()
+      setPending({ entries: json.entries.map(draft), folders })
     } catch {
-      setError('Select a valid Worldbuilder JSON export with at least one entry.')
+      setError('Select a valid Worldbuilder JSON export with at least one entry or folder.')
     }
   }
   const exportableCount = includeDisabled ? entries.length : entries.filter((e) => e.enabled).length
@@ -75,8 +85,47 @@ export function Settings({
   return (
     <fieldset class="stack" disabled={busy}>
       <section class="box stack">
+        <Row
+          title="Inject lore into the prompt"
+          checked={prefs.inject}
+          change={(inject) => update({ inject })}
+          description={
+            prefs.inject ? 'Only this chat. Disabled entries never appear.' : 'Prompt injection is paused.'
+          }
+        />
+        {prefs.inject && (
+          <>
+            <Stepper
+              label="Recent turns to match"
+              value={prefs.lookback}
+              max={12}
+              set={(lookback) => update({ lookback })}
+            />
+            <Stepper
+              label="Scene match limit"
+              value={prefs.matches}
+              max={20}
+              set={(matches) => update({ matches })}
+            />
+            <p class="hint">
+              Pinned entries are extra. Names and keyword phrases match whole words, with more recent matches
+              first.
+            </p>
+          </>
+        )}
+      </section>
+      {prefs.inject && <PromptPreview data={data} />}
+      <section class="box">
+        <Row
+          title="Offer story prompts"
+          checked={prefs.suggest}
+          change={(suggest) => update({ suggest })}
+          description="Suggest openings and time skips. Never generate automatically."
+        />
+      </section>
+      <section class="box stack">
         <h3>Appearance</h3>
-        <div class="options" role="group" aria-label="Color theme">
+        <div class="options inline" role="group" aria-label="Color theme">
           {themes.map((t) => (
             <button type="button" aria-pressed={theme === t.id} onClick={() => setTheme(t.id)}>
               <Icon name={t.icon} />
@@ -88,209 +137,161 @@ export function Settings({
           Applies to Worldbuilder across all chats. Auto follows your Lumiverse or system theme.
         </p>
       </section>
-      <section class="box stack">
-        <Row
-          title="Inject lore into the prompt"
-          checked={prefs.inject}
-          change={(inject) => update({ inject })}
-          description="Only this chat. Disabled entries never appear."
-        />
-        <Stepper
-          label="Recent turns to match"
-          value={prefs.lookback}
-          max={12}
-          set={(lookback) => update({ lookback })}
-        />
-        <Stepper
-          label="Scene match limit"
-          value={prefs.matches}
-          max={20}
-          set={(matches) => update({ matches })}
-        />
-        <p class="hint">
-          Pinned entries are extra. Names and keyword phrases match whole words, with more recent matches
-          first.
-        </p>
-      </section>
-      <section class="box stack">
-        <h3>Prompt preview</h3>
-        {data.preview.length ? (
-          <>
-            {data.preview.map((m) => (
-              <div class="row match">
-                <b class="grow">{entries.find((e) => e.id === m.id)?.title}</b>
-                <span>{m.reason}</span>
-              </div>
-            ))}
-            <details>
-              <summary>Read the inserted text</summary>
-              <p class="prose">{formatLore(entries, data.preview)}</p>
-            </details>
-          </>
-        ) : (
-          <p>
-            {prefs.inject
-              ? 'No matches yet. Pin an entry or mention its title or keywords in chat.'
-              : 'Prompt injection is paused.'}
-          </p>
-        )}
-        <p class="hint">
-          Based on visible turns. Check Lumiverse’s Prompt Breakdown for the actual assembled request.
-        </p>
-      </section>
-      <section class="box">
-        <Row
-          title="Offer story prompts"
-          checked={prefs.suggest}
-          change={(suggest) => update({ suggest })}
-          description="Suggest openings and time skips. Never generate automatically."
-        />
-      </section>
-      <section class="box stack">
-        <h3>Export to Lumiverse World Book</h3>
-        <p class="hint">
-          Compile this chat’s lore into a Lumiverse World Book—either adding onto an existing lorebook
-          attached to {data.characterName || 'this character'} or creating a new one.
-        </p>
-        <div class="options grid-2" role="group" aria-label="World Book destination">
-          <button
-            type="button"
-            aria-pressed={effectiveBookMode === 'append'}
-            disabled={!hasAttached}
-            onClick={() => {
-              setBookMode('append')
-              setBookResult(undefined)
-            }}
-          >
-            <Icon name="link" />
-            Add to card’s book
-          </button>
-          <button
-            type="button"
-            aria-pressed={effectiveBookMode === 'create'}
-            onClick={() => {
-              setBookMode('create')
-              setBookResult(undefined)
-            }}
-          >
-            <Icon name="add" />
-            Create new book
-          </button>
-        </div>
-        {effectiveBookMode === 'append' ? (
-          <div>
-            <label>
-              Attached World Book
-              <select
-                value={effectiveTargetId}
-                onChange={(e) => {
-                  setTargetBookId(e.currentTarget.value)
+      {entries.length > 0 && (
+        <Disclosure
+          icon="book"
+          title="Export to Lumiverse World Book"
+          note={
+            hasAttached
+              ? 'Add to an attached book or create a new one.'
+              : 'Create a book from this chat’s lore.'
+          }
+        >
+          {hasAttached && (
+            <div class="options grid-2" role="group" aria-label="World Book destination">
+              <button
+                type="button"
+                aria-pressed={effectiveBookMode === 'append'}
+                onClick={() => {
+                  setBookMode('append')
                   setBookResult(undefined)
                 }}
               >
-                {data.attachedBooks.map((book) => (
-                  <option value={book.id}>{book.name}</option>
-                ))}
-              </select>
-            </label>
-            <p class="hint">Entries already in that World Book are skipped to avoid duplicates.</p>
-          </div>
-        ) : (
-          <>
-            {data.booksWarning ? (
-              <p class="warning" role="alert">
-                {data.booksWarning}
-              </p>
-            ) : !hasAttached && data.characterName ? (
-              <p class="hint">No World Books are attached to {data.characterName} yet.</p>
-            ) : !data.characterName ? (
-              <p class="hint">
-                No character card is linked to this chat, so World Books will be created standalone.
-              </p>
-            ) : null}
-            <label>
-              New World Book name
-              <input
-                value={bookName}
-                maxLength={120}
-                onInput={(e) => {
-                  setBookName(e.currentTarget.value)
+                <Icon name="link" />
+                Add to card’s book
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveBookMode === 'create'}
+                onClick={() => {
+                  setBookMode('create')
                   setBookResult(undefined)
                 }}
-                placeholder="Worldbuilder · My World"
-              />
-            </label>
-            {data.characterName && (
-              <Row
-                title={`Attach to ${data.characterName}`}
-                description="Link the new World Book directly to this character card"
-                checked={attachToCard}
-                change={(v) => {
-                  setAttachToCard(v)
-                  setBookResult(undefined)
-                }}
-              />
-            )}
-          </>
-        )}
-        <Row
-          title="Include disabled entries"
-          description="Export disabled records as disabled World Book entries"
-          checked={includeDisabled}
-          change={(v) => {
-            setIncludeDisabled(v)
-            setBookResult(undefined)
-          }}
-        />
-        <button
-          type="button"
-          class="secondary full"
-          disabled={!exportableCount || (effectiveBookMode === 'append' && !effectiveTargetId)}
-          onClick={async () => {
-            setBookResult(undefined)
-            const res = await exportBook({
-              mode: effectiveBookMode,
-              name: bookName,
-              targetBookId: effectiveBookMode === 'append' ? effectiveTargetId : undefined,
-              attachToCard: effectiveBookMode === 'create' ? attachToCard : undefined,
-              includeDisabled,
-            })
-            if (res) {
-              setBookResult(res)
-              if (res.mode === 'create' && res.attached) setTargetBookId(res.id)
-            }
-          }}
-        >
-          <Icon name="book" />{' '}
-          {effectiveBookMode === 'append'
-            ? `Add ${exportableCount} ${exportableCount === 1 ? 'entry' : 'entries'} to World Book`
-            : `Create World Book (${exportableCount} ${exportableCount === 1 ? 'entry' : 'entries'})`}
-        </button>
-        {bookResult && (
-          <>
-            <p class="notice" role="status">
-              {bookResult.mode === 'append'
-                ? `Added ${bookResult.count} ${bookResult.count === 1 ? 'entry' : 'entries'} to “${bookResult.name}”${bookResult.skipped ? ` (${bookResult.skipped} duplicate${bookResult.skipped === 1 ? '' : 's'} skipped)` : ''}.`
-                : `Created “${bookResult.name}” with ${bookResult.count} ${bookResult.count === 1 ? 'entry' : 'entries'}${bookResult.attached && data.characterName ? ` and attached it to ${data.characterName}` : ''}.`}
-            </p>
-            {bookResult.attachWarning && (
-              <p class="warning" role="alert">
-                {bookResult.attachWarning}
+              >
+                <Icon name="add" />
+                Create new book
+              </button>
+            </div>
+          )}
+          {effectiveBookMode === 'append' ? (
+            <div>
+              <label>
+                Attached World Book
+                <select
+                  value={effectiveTargetId}
+                  onChange={(e) => {
+                    setTargetBookId(e.currentTarget.value)
+                    setBookResult(undefined)
+                  }}
+                >
+                  {data.attachedBooks.map((book) => (
+                    <option value={book.id}>{book.name}</option>
+                  ))}
+                </select>
+              </label>
+              <p class="hint">Entries already in that World Book are skipped to avoid duplicates.</p>
+            </div>
+          ) : (
+            <>
+              {data.booksWarning ? (
+                <p class="warning" role="alert">
+                  {data.booksWarning}
+                </p>
+              ) : !hasAttached && data.characterName ? (
+                <p class="hint">No World Books are attached to {data.characterName} yet.</p>
+              ) : !data.characterName ? (
+                <p class="hint">
+                  No character card is linked to this chat, so World Books will be created standalone.
+                </p>
+              ) : null}
+              <label>
+                New World Book name
+                <input
+                  value={bookName}
+                  maxLength={120}
+                  onInput={(e) => {
+                    setBookName(e.currentTarget.value)
+                    setBookResult(undefined)
+                  }}
+                  placeholder="Worldbuilder · My World"
+                />
+              </label>
+              {data.characterName && (
+                <Row
+                  title={`Attach to ${data.characterName}`}
+                  description="Link the new World Book directly to this character card"
+                  checked={attachToCard}
+                  change={(v) => {
+                    setAttachToCard(v)
+                    setBookResult(undefined)
+                  }}
+                />
+              )}
+            </>
+          )}
+          {entries.some((entry) => !entry.enabled) && (
+            <Row
+              title="Include disabled entries"
+              description="Export disabled records as disabled World Book entries"
+              checked={includeDisabled}
+              change={(v) => {
+                setIncludeDisabled(v)
+                setBookResult(undefined)
+              }}
+            />
+          )}
+          <button
+            type="button"
+            class="secondary full"
+            disabled={!exportableCount || (effectiveBookMode === 'append' && !effectiveTargetId)}
+            onClick={async () => {
+              setBookResult(undefined)
+              const res = await exportBook({
+                mode: effectiveBookMode,
+                name: bookName,
+                targetBookId: effectiveBookMode === 'append' ? effectiveTargetId : undefined,
+                attachToCard: effectiveBookMode === 'create' ? attachToCard : undefined,
+                includeDisabled,
+              })
+              if (res) {
+                setBookResult(res)
+                if (res.mode === 'create' && res.attached) setTargetBookId(res.id)
+              }
+            }}
+          >
+            <Icon name="book" />{' '}
+            {effectiveBookMode === 'append'
+              ? `Add ${exportableCount} ${exportableCount === 1 ? 'entry' : 'entries'} to World Book`
+              : `Create World Book (${exportableCount} ${exportableCount === 1 ? 'entry' : 'entries'})`}
+          </button>
+          {bookResult && (
+            <>
+              <p class="notice" role="status">
+                {bookResult.mode === 'append'
+                  ? `Added ${bookResult.count} ${bookResult.count === 1 ? 'entry' : 'entries'} to “${bookResult.name}”${bookResult.skipped ? ` (${bookResult.skipped} duplicate${bookResult.skipped === 1 ? '' : 's'} skipped)` : ''}.`
+                  : `Created “${bookResult.name}” with ${bookResult.count} ${bookResult.count === 1 ? 'entry' : 'entries'}${bookResult.attached && data.characterName ? ` and attached it to ${data.characterName}` : ''}.`}
               </p>
-            )}
-          </>
-        )}
-      </section>
+              {bookResult.attachWarning && (
+                <p class="warning" role="alert">
+                  {bookResult.attachWarning}
+                </p>
+              )}
+            </>
+          )}
+        </Disclosure>
+      )}
       <section class="box stack">
-        <h3>Move or back up lore (JSON)</h3>
+        <h3>JSON backup</h3>
         <p class="hint">
-          JSON includes entries, keywords, eras and their switches, not chat turns or connection details.
+          JSON includes folders, entries, keywords, eras and switches, not chat turns or connection details.
         </p>
         <div class="row actions">
-          <button class="secondary" disabled={!entries.length} onClick={() => download(entries)}>
-            <Icon name="download" />
-            Export
-          </button>
+          {(entries.length > 0 || folders.length > 0) && (
+            <button class="secondary" onClick={() => download(entries, folders)}>
+              <Icon name="download" />
+              Export
+            </button>
+          )}
           <button
             class="secondary"
             onClick={(e) => e.currentTarget.parentElement?.querySelector('input')?.click()}
@@ -316,15 +317,19 @@ export function Settings({
         {pending && (
           <>
             <p>
-              Merge {pending.length} entries? Existing titles in the same category are kept. Enabled and
-              pinned lore can enter future prompts.
+              Merge {pending.entries.length} {pending.entries.length === 1 ? 'entry' : 'entries'}
+              {pending.folders.length > 0 &&
+                ` and ${pending.folders.length} ${pending.folders.length === 1 ? 'folder' : 'folders'}`}
+              ? Existing titles in the same category are kept.{' '}
+              {pending.folders.length > 0 && 'Folders with matching names keep their current colors. '}Enabled
+              and pinned lore can enter future prompts.
             </p>
             <div class="row">
               <button class="secondary" onClick={() => setPending(undefined)}>
                 Cancel
               </button>
-              <button class="primary" onClick={() => run({ type: 'import', entries: pending })}>
-                Merge entries
+              <button class="primary" onClick={() => run({ type: 'import', ...pending })}>
+                {pending.entries.length ? 'Merge entries' : 'Merge folders'}
               </button>
             </div>
           </>

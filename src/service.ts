@@ -14,6 +14,9 @@ import {
   emptyWorld,
   extractJsonObject,
   identity,
+  folderKey,
+  readFolder,
+  readFolders,
   names,
   parseWaveEntries,
   preferences,
@@ -703,10 +706,36 @@ export function register(api: SpindleAPI) {
     )
     return api.uuid.v7()
   }
+  function checkFolder(w: World, folderId: string | undefined) {
+    check(folderId === undefined || w.folders.some((f) => f.id === folderId), 'That folder does not exist.')
+  }
   async function mutate(w: World, action: Action, userId: string) {
     switch (action.type) {
+      case 'saveFolder': {
+        const folder = readFolder({ ...action, id: action.id ?? (await id()) })
+        check(
+          !w.folders.some((f) => f.id !== folder.id && folderKey(f.name) === folderKey(folder.name)),
+          'A folder with that name already exists.',
+        )
+        if (action.id !== undefined) {
+          const old = w.folders.find((f) => f.id === folder.id)
+          check(old, conflict)
+          Object.assign(old, folder)
+        } else w.folders.unshift(folder)
+        break
+      }
+      case 'deleteFolder': {
+        check(
+          w.folders.some((f) => f.id === action.id),
+          conflict,
+        )
+        w.folders = w.folders.filter((f) => f.id !== action.id)
+        for (const e of w.entries) if (e.folderId === action.id) delete e.folderId
+        break
+      }
       case 'save': {
         const data = draft(action.entry)
+        checkFolder(w, data.folderId)
         check(
           !w.entries.some((e) => e.id !== action.id && identity(e) === identity(data)),
           'An entry with that title already exists in this category.',
@@ -718,7 +747,7 @@ export function register(api: SpindleAPI) {
             old.text === data.text && typeof old.tokens === 'number'
               ? old.tokens
               : await countExactTokens(api, data.text, w.author.model, userId)
-          Object.assign(old, data, { tokens: tok })
+          Object.assign(old, data, { tokens: tok, folderId: data.folderId })
         } else {
           const tok = await countExactTokens(api, data.text, w.author.model, userId)
           w.entries.unshift({ ...data, id: await id(), origin: 'manual', tokens: tok })
@@ -754,10 +783,14 @@ export function register(api: SpindleAPI) {
         break
       case 'bulk': {
         check(Array.isArray(action.ids) && action.ids.length > 0, 'Select at least one entry.')
+        const { folderId } = action.patch
+        if (folderId !== null) checkFolder(w, folderId)
         const targets = new Set(action.ids)
         let changed = 0
         for (const e of w.entries) {
           if (!targets.has(e.id)) continue
+          if (folderId === null) delete e.folderId
+          else if (folderId !== undefined) e.folderId = folderId
           if (typeof action.patch.enabled === 'boolean') e.enabled = action.patch.enabled
           if (typeof action.patch.inGeneration === 'boolean') e.inGeneration = action.patch.inGeneration
           if (typeof action.patch.pinned === 'boolean') e.pinned = action.patch.pinned
@@ -773,6 +806,7 @@ export function register(api: SpindleAPI) {
         const existing = w.entries.find((e) => e.id === prev.id)
         check(existing, conflict)
         Object.assign(existing, data, {
+          folderId: existing.folderId,
           origin: prev.origin,
           batch: prev.batch,
           tokens: prev.tokens ?? estimateTokens(data.text),
@@ -784,16 +818,35 @@ export function register(api: SpindleAPI) {
         w.entries = w.entries.filter((e) => e.batch !== action.batch)
         break
       case 'import': {
-        check(Array.isArray(action.entries) && action.entries.length > 0, 'No entries to import.')
+        const folders = readFolders(action.folders)
+        check(
+          Array.isArray(action.entries) && (action.entries.length || folders.length),
+          'Nothing to import.',
+        )
+        // Backup IDs belong to the source chat. Merge by name without recoloring local folders.
+        const local = new Map(w.folders.map((f) => [folderKey(f.name), f.id]))
+        const remap = new Map<string, string>()
+        const before = w.folders.length
+        for (const f of folders) {
+          const match = local.get(folderKey(f.name))
+          const destination = match ?? (await id())
+          if (!match) w.folders.push({ ...f, id: destination })
+          remap.set(f.id, destination)
+        }
         const seen = new Set(w.entries.map(identity))
         const imported: Entry[] = []
         for (const row of action.entries) {
           const data = draft(row)
+          if (data.folderId) {
+            const destination = remap.get(data.folderId)
+            check(destination, 'An imported entry references a missing folder.')
+            data.folderId = destination
+          }
           if (seen.has(identity(data))) continue
           seen.add(identity(data))
           imported.push({ ...data, id: await id(), origin: 'imported', tokens: estimateTokens(data.text) })
         }
-        check(imported.length, 'All of those titles already exist.')
+        check(imported.length || w.folders.length > before, 'All of those entries and folders already exist.')
         w.entries.unshift(...imported)
         break
       }
@@ -1144,6 +1197,7 @@ export function register(api: SpindleAPI) {
     }
 
     const b = readBrief(command.brief)
+    checkFolder(w, b.folderId)
     check(!b.recent || !warning, warning)
     const connection = await api.connections.get(b.connection, userId)
     check(connection, 'That connection is no longer available. Choose another saved connection.')
@@ -1263,6 +1317,7 @@ export function register(api: SpindleAPI) {
         const waveEntries = await Promise.all(
           finalized.map(async ({ entry, tokens }) => ({
             ...entry,
+            folderId: b.folderId,
             id: await id(),
             origin: 'generated' as const,
             batch,

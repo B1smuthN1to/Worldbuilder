@@ -219,6 +219,8 @@ test('legacy v1.0 stored worlds upgrade seamlessly with default v2.0 fields', ()
     ],
   }
   const upgraded = readStored(legacy)
+  expect(upgraded.folders).toEqual([])
+  expect(upgraded.entries[0].folderId).toBeUndefined()
   expect(upgraded.entries[0].inGeneration).toBe(true)
   expect(upgraded.entries[0].era).toBe('')
   expect(upgraded.author.maxTokens).toBe(0)

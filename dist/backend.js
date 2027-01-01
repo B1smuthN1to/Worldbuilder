@@ -136,6 +136,7 @@ function emptyWorld() {
     version: 1,
     revision: 0,
     entries: [],
+    folders: [],
     dismissed: "",
     tone: "",
     customPreset: "",
@@ -261,17 +262,36 @@ function readBrief(b) {
     categories: [...new Set(b.categories)],
     perCategory: numberIn(b.perCategory, 1, 100, "Entries per category"),
     focus: tokenField(b.focus ?? "", 800, "Writing brief", true),
+    folderId: b.folderId,
     seedId: b.seedId ? idField(b.seedId, 160, "Seed entry", true) : undefined,
     tone: tokenField(b.tone ?? "", 200, "World tone", true),
     customPreset: tokenField(b.customPreset ?? "", 2500, "Custom writing preset", true),
     presetRules: readPresetRules(b.presetRules)
   };
 }
+var folderNameLimit = 60;
+function folderKey(name) {
+  return name.trim().normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+}
+function readFolder(input) {
+  const id = idField(input?.id, 160, "Folder ID");
+  const name = idField(input.name, folderNameLimit, "Folder name");
+  check(typeof input.color === "string" && /^#[0-9a-f]{6}$/i.test(input.color), "Invalid folder color.");
+  return { id, name, color: input.color.toLowerCase() };
+}
+function readFolders(raw = []) {
+  check(Array.isArray(raw), "Invalid folder list.");
+  const folders = raw.map(readFolder);
+  check(new Set(folders.map((f) => f.id)).size === folders.length, "Duplicate folder ID.");
+  check(new Set(folders.map((f) => folderKey(f.name))).size === folders.length, "Duplicate folder name.");
+  return folders;
+}
 function draft(input) {
   check(input && categories.includes(input.category), "Use history, characters or groups.");
   const words = input.keywords ?? [];
   check(Array.isArray(words) && words.length <= 12, "Use up to 12 keywords.");
   return {
+    ...input.folderId !== undefined ? { folderId: idField(input.folderId, 160, "Folder ID") } : {},
     category: input.category,
     title: tokenField(input.title, 40, "Title"),
     text: tokenField(input.text, 4000, "Lore"),
@@ -290,9 +310,13 @@ function readStored(raw) {
   check(w?.version === 1 && Number.isSafeInteger(w.revision) && Array.isArray(w.entries) && w.author, "This world is unreadable or from another version. No changes were made.");
   const prefs = preferences(w.prefs);
   const author = readAuthor(w.author, false);
+  const folders = readFolders(w.folders);
+  const folderIds = new Set(folders.map((f) => f.id));
   const entries = w.entries.map((entry) => {
     check(typeof entry?.id === "string", "Invalid stored entry.");
     const normalized = draft(entry);
+    if (normalized.folderId && !folderIds.has(normalized.folderId))
+      delete normalized.folderId;
     return {
       ...normalized,
       id: entry.id,
@@ -305,6 +329,7 @@ function readStored(raw) {
     version: 1,
     revision: w.revision,
     entries,
+    folders,
     prefs,
     author,
     dismissed: typeof w.dismissed === "string" ? w.dismissed : "",
@@ -337,6 +362,7 @@ function parseWaveEntries(content, expectedCounts, newInGeneration, existing, er
     const entries = rows.map((row) => {
       const e = draft({
         ...row,
+        folderId: undefined,
         enabled: true,
         pinned: false,
         inGeneration: newInGeneration,
@@ -1308,16 +1334,39 @@ function register(api) {
     check(api.uuid && (api.host.capabilities["uuid-v1"] ?? 0) >= 1, "Please update Lumiverse for Spindle UUID support.");
     return api.uuid.v7();
   }
+  function checkFolder(w, folderId) {
+    check(folderId === undefined || w.folders.some((f) => f.id === folderId), "That folder does not exist.");
+  }
   async function mutate(w, action, userId) {
     switch (action.type) {
+      case "saveFolder": {
+        const folder = readFolder({ ...action, id: action.id ?? await id() });
+        check(!w.folders.some((f) => f.id !== folder.id && folderKey(f.name) === folderKey(folder.name)), "A folder with that name already exists.");
+        if (action.id !== undefined) {
+          const old = w.folders.find((f) => f.id === folder.id);
+          check(old, conflict);
+          Object.assign(old, folder);
+        } else
+          w.folders.unshift(folder);
+        break;
+      }
+      case "deleteFolder": {
+        check(w.folders.some((f) => f.id === action.id), conflict);
+        w.folders = w.folders.filter((f) => f.id !== action.id);
+        for (const e of w.entries)
+          if (e.folderId === action.id)
+            delete e.folderId;
+        break;
+      }
       case "save": {
         const data = draft(action.entry);
+        checkFolder(w, data.folderId);
         check(!w.entries.some((e) => e.id !== action.id && identity(e) === identity(data)), "An entry with that title already exists in this category.");
         if (action.id) {
           const old = w.entries.find((e) => e.id === action.id);
           check(old, conflict);
           const tok = old.text === data.text && typeof old.tokens === "number" ? old.tokens : await countExactTokens(api, data.text, w.author.model, userId);
-          Object.assign(old, data, { tokens: tok });
+          Object.assign(old, data, { tokens: tok, folderId: data.folderId });
         } else {
           const tok = await countExactTokens(api, data.text, w.author.model, userId);
           w.entries.unshift({ ...data, id: await id(), origin: "manual", tokens: tok });
@@ -1345,11 +1394,18 @@ function register(api) {
         break;
       case "bulk": {
         check(Array.isArray(action.ids) && action.ids.length > 0, "Select at least one entry.");
+        const { folderId } = action.patch;
+        if (folderId !== null)
+          checkFolder(w, folderId);
         const targets = new Set(action.ids);
         let changed = 0;
         for (const e of w.entries) {
           if (!targets.has(e.id))
             continue;
+          if (folderId === null)
+            delete e.folderId;
+          else if (folderId !== undefined)
+            e.folderId = folderId;
           if (typeof action.patch.enabled === "boolean")
             e.enabled = action.patch.enabled;
           if (typeof action.patch.inGeneration === "boolean")
@@ -1368,6 +1424,7 @@ function register(api) {
         const existing = w.entries.find((e) => e.id === prev.id);
         check(existing, conflict);
         Object.assign(existing, data, {
+          folderId: existing.folderId,
           origin: prev.origin,
           batch: prev.batch,
           tokens: prev.tokens ?? estimateTokens(data.text)
@@ -1379,17 +1436,33 @@ function register(api) {
         w.entries = w.entries.filter((e) => e.batch !== action.batch);
         break;
       case "import": {
-        check(Array.isArray(action.entries) && action.entries.length > 0, "No entries to import.");
+        const folders = readFolders(action.folders);
+        check(Array.isArray(action.entries) && (action.entries.length || folders.length), "Nothing to import.");
+        const local = new Map(w.folders.map((f) => [folderKey(f.name), f.id]));
+        const remap = new Map;
+        const before = w.folders.length;
+        for (const f of folders) {
+          const match = local.get(folderKey(f.name));
+          const destination = match ?? await id();
+          if (!match)
+            w.folders.push({ ...f, id: destination });
+          remap.set(f.id, destination);
+        }
         const seen = new Set(w.entries.map(identity));
         const imported = [];
         for (const row of action.entries) {
           const data = draft(row);
+          if (data.folderId) {
+            const destination = remap.get(data.folderId);
+            check(destination, "An imported entry references a missing folder.");
+            data.folderId = destination;
+          }
           if (seen.has(identity(data)))
             continue;
           seen.add(identity(data));
           imported.push({ ...data, id: await id(), origin: "imported", tokens: estimateTokens(data.text) });
         }
-        check(imported.length, "All of those titles already exist.");
+        check(imported.length || w.folders.length > before, "All of those entries and folders already exist.");
         w.entries.unshift(...imported);
         break;
       }
@@ -1655,6 +1728,7 @@ function register(api) {
       }
     }
     const b = readBrief(command.brief);
+    checkFolder(w, b.folderId);
     check(!b.recent || !warning, warning);
     const connection = await api.connections.get(b.connection, userId);
     check(connection, "That connection is no longer available. Choose another saved connection.");
@@ -1762,6 +1836,7 @@ function register(api) {
         signal.throwIfAborted();
         const waveEntries = await Promise.all(finalized.map(async ({ entry, tokens }) => ({
           ...entry,
+          folderId: b.folderId,
           id: await id(),
           origin: "generated",
           batch,

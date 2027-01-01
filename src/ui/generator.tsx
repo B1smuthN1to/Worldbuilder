@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { Categories, IconButton, Row } from './common'
+import { Categories, Disclosure, IconButton, Row } from './common'
+import { FolderSelect } from './folders'
 import { Icon } from './icons'
 import { direction, freedom, preset, sparks } from '../preset'
 import { moments, type Moment } from '../moments'
@@ -8,6 +9,7 @@ import {
   categories,
   isSafeRegex,
   lengthModes,
+  names,
   reasoningModes,
   type Author,
   type Brief,
@@ -25,6 +27,8 @@ export type Connection = { id: string; name: string; model: string; active: bool
 type Props = {
   data: Snapshot
   seed?: Entry
+  category?: Category
+  defaultFolder?: string
   clearSeed: () => void
   busy: boolean
   progress: ProgressMessage | null
@@ -62,9 +66,9 @@ const reasoningLabels: Record<ReasoningMode, string> = {
   max: 'Max',
 }
 const lengthModeLabels: Record<LengthMode, string> = {
-  around: 'Up to / around target (flexible)',
-  enforce: 'Enforce target band (auto-refine outliers)',
-  ceiling: 'Hard ceiling (strictly under limit)',
+  around: 'Flexible',
+  enforce: 'Target band',
+  ceiling: 'Hard ceiling',
 }
 const batchPresets = [1, 3, 5, 10, 25, 50, 100]
 const entryLengthPresets = [
@@ -89,6 +93,8 @@ function clampInt(raw: string, fallback: number, min: number, max: number): numb
 export function Generator({
   data,
   seed,
+  category,
+  defaultFolder,
   clearSeed,
   connections,
   models,
@@ -102,12 +108,13 @@ export function Generator({
   const [b, set] = useState<Brief>(() => ({
     ...data.world.author,
     moment: seed ? 'scene' : (data.suggestion?.kind ?? (data.world.entries.length ? 'scene' : 'opening')),
-    categories: [...categories],
+    categories: category ? [category] : [...categories],
     perCategory: 1,
-    focus: seed ? `Weave connected lore around "${seed.title}".` : '',
+    focus: '',
     elapsed: seed ? '' : (data.suggestion?.elapsed ?? ''),
     era: '',
     seedId: seed?.id,
+    folderId: defaultFolder,
     tone: data.world.tone,
     customPreset: data.world.customPreset,
     presetRules: data.world.presetRules ?? [],
@@ -222,11 +229,16 @@ export function Generator({
     models(b.connection)
       .then((list) => {
         if (!live) return
-        if (!list.length) setModelIssue('This provider returned no models. You can enter an ID instead.')
+        if (!list.length) {
+          setBrowse(false)
+          setModelIssue('This provider returned no models. You can enter an ID instead.')
+        }
         setChoices(list)
       })
       .catch(() => {
-        if (live) setModelIssue('Cannot list models for this connection. You can still enter a model ID.')
+        if (!live) return
+        setBrowse(false)
+        setModelIssue('Cannot list models for this connection. You can still enter a model ID.')
       })
     return () => {
       live = false
@@ -265,10 +277,29 @@ export function Generator({
   })
   const estWaves = Math.max(1, Math.ceil(total / estWaveSize))
   const effective = b.model.trim() || connection?.model
+  const modelSummary = connection
+    ? [
+        connection.name,
+        effective || 'Enter a model ID',
+        b.reasoning !== 'inherit' && `Thinking: ${reasoningLabels[b.reasoning]}`,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : issue || 'Loading connections…'
+  const sources = [
+    b.includeLore && b.loreTokens > 0 && 'World lore',
+    b.recent && 'Recent chat',
+    b.character && 'Main card',
+    b.cardExtras && 'Card extras',
+    b.worldBooks && b.worldBookTokens > 0 && 'World Books',
+  ].filter(Boolean)
   const momentSparks = sparks[b.moment]
   const visibleSparks = [0, 1, 2].map((i) => momentSparks[(sparkOffset + i) % momentSparks.length])
   const band = lengthBand(effectiveEntryTok, b.lengthMode)
 
+  const ruleSummary = b.presetRules.length
+    ? `${b.presetRules.length} ${b.presetRules.length === 1 ? 'rule' : 'rules'}`
+    : 'Macros and find/replace'
   const invalidRule = b.presetRules.find(
     (r) =>
       r.enabled &&
@@ -324,6 +355,27 @@ export function Generator({
     persistMeta({ presetRules: nextRules })
   }
 
+  function validationMessage() {
+    if (!connection || !effective) return 'Review writing model'
+    if (!total) return 'Select at least one category'
+    if (perCatError) return 'Review entries per category'
+    if (entryTokError) return 'Review tokens per entry'
+    if (tokenError) return 'Review max output tokens'
+    if (invalidRule) return 'Review invalid prompt rule'
+    return ''
+  }
+  const review = validationMessage()
+
+  function reviewField(form: HTMLFormElement | null) {
+    const field = form?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    if (!field) return
+    const section = field.closest('details')
+    if (section) section.open = true
+    const control = field.querySelector('button') ?? field
+    control.focus({ preventScroll: true })
+    field.scrollIntoView({ block: 'center' })
+  }
+
   const pct =
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
@@ -334,16 +386,7 @@ export function Generator({
       noValidate
       onSubmit={(e) => {
         e.preventDefault()
-        if (
-          connection &&
-          effective &&
-          total &&
-          !perCatError &&
-          !entryTokError &&
-          !tokenError &&
-          !invalidRule &&
-          !busy
-        ) {
+        if (!review && !busy) {
           clearTimeout(saveTimer.current)
           clearTimeout(metaTimer.current)
           pendingPatch.current = {}
@@ -376,48 +419,58 @@ export function Generator({
           </aside>
         )}
 
-        <section class="box stack">
+        <Disclosure
+          icon="magic"
+          title="Writing model"
+          note={modelSummary}
+          reveal={!!issue || (!!connection && !effective)}
+        >
           <div class="row">
-            <h3 class="grow">Writing model</h3>
+            <p class="grow hint">For lore generation only. Your chat connection won’t change.</p>
             <IconButton
               title="Refresh connections"
               name="refresh"
               click={() => {
                 setBrowse(false)
+                setModelIssue('')
                 setReload((v) => v + 1)
               }}
             />
           </div>
           {issue && (
-            <p class="warning" role="alert">
+            <p class="warning" role="alert" aria-invalid={!connection} tabIndex={-1}>
               {issue}
             </p>
           )}
-          <label>
-            Saved connection
-            <select
-              required
-              value={connection?.id ?? ''}
-              onChange={(e) => {
-                const nextConn = e.currentTarget.value
-                setBrowse(false)
-                patch({ connection: nextConn, model: '' })
-                persistAuthor({ connection: nextConn, model: '' })
-              }}
-            >
-              {!connection && (
-                <option value="" disabled>
-                  {profiles || issue ? 'Choose a connection' : 'Loading connections…'}
-                </option>
-              )}
-              {profiles?.map((p) => (
-                <option value={p.id}>
-                  {p.name}
-                  {p.active ? ' · Active' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!!profiles?.length && (
+            <label>
+              Saved connection
+              <select
+                required
+                aria-invalid={!connection}
+                value={connection?.id ?? ''}
+                onChange={(e) => {
+                  const nextConn = e.currentTarget.value
+                  setBrowse(false)
+                  setModelIssue('')
+                  patch({ connection: nextConn, model: '' })
+                  persistAuthor({ connection: nextConn, model: '' })
+                }}
+              >
+                {!connection && (
+                  <option value="" disabled>
+                    Choose a connection
+                  </option>
+                )}
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.active ? ' · Active' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {connection && (
             <>
               <div>
@@ -426,55 +479,63 @@ export function Generator({
                     Model override
                   </label>
                   <button type="button" class="link" onClick={() => setBrowse(!browse)}>
-                    {browse ? 'Hide list' : 'Browse models'}
+                    {browse ? 'Enter model ID' : 'Browse models'}
                   </button>
                 </div>
-                {browse &&
-                  (modelIssue ? (
-                    <p class="hint">{modelIssue}</p>
-                  ) : (
-                    <select
-                      aria-label="Available models"
-                      value={choices?.some((m) => m.id === b.model) ? b.model : ''}
-                      onChange={(e) => {
-                        const nextModel = e.currentTarget.value
-                        patch({ model: nextModel })
-                        persistAuthor({ model: nextModel })
-                      }}
-                    >
-                      <option value="">{choices ? 'Use saved model' : 'Loading models…'}</option>
-                      {choices?.map((m) => (
-                        <option value={m.id}>{m.label === m.id ? m.id : `${m.label} · ${m.id}`}</option>
-                      ))}
-                    </select>
-                  ))}
-                <div class="input-wrap">
-                  <input
+                {modelIssue && <p class="hint">{modelIssue}</p>}
+                {browse ? (
+                  <select
                     id="model"
+                    aria-label="Available models"
+                    aria-invalid={!effective}
                     value={b.model}
-                    placeholder={connection.model || 'Enter a model ID'}
-                    maxLength={300}
-                    onInput={(e) => {
+                    onChange={(e) => {
                       const nextModel = e.currentTarget.value
                       patch({ model: nextModel })
-                      persistAuthor({ model: nextModel }, true)
+                      persistAuthor({ model: nextModel })
                     }}
-                    onBlur={flushAuthor}
-                  />
-                  {b.model && (
-                    <IconButton
-                      name="close"
-                      title="Use saved model"
-                      click={() => {
-                        patch({ model: '' })
-                        persistAuthor({ model: '' })
+                  >
+                    <option value="">
+                      {choices
+                        ? `Use saved model${connection.model ? ` · ${connection.model}` : ''}`
+                        : 'Loading models…'}
+                    </option>
+                    {b.model && !choices?.some((m) => m.id === b.model) && (
+                      <option value={b.model}>{b.model}</option>
+                    )}
+                    {choices?.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label === m.id ? m.id : `${m.label} · ${m.id}`}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div class="input-wrap">
+                    <input
+                      id="model"
+                      value={b.model}
+                      aria-invalid={!effective}
+                      placeholder={connection.model ? `Use ${connection.model}` : 'Enter a model ID'}
+                      maxLength={300}
+                      onInput={(e) => {
+                        const nextModel = e.currentTarget.value
+                        patch({ model: nextModel })
+                        persistAuthor({ model: nextModel }, true)
                       }}
+                      onBlur={flushAuthor}
                     />
-                  )}
-                </div>
-                <p class="hint">
-                  Blank uses {connection.model || 'the saved model'}. Your chat connection won’t change.
-                </p>
+                    {b.model && (
+                      <IconButton
+                        name="close"
+                        title="Use saved model"
+                        click={() => {
+                          patch({ model: '' })
+                          persistAuthor({ model: '' })
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
               <div>
                 <label>
@@ -492,18 +553,14 @@ export function Generator({
                     ))}
                   </select>
                 </label>
-                <p class="hint">
-                  Inherit uses your Lumiverse connection setting. Choose Off for faster output, or up to xhigh
-                  / max for deeper contemplation.
-                </p>
               </div>
             </>
           )}
-        </section>
+        </Disclosure>
 
         <section class="box stack">
           <h3>Story moment</h3>
-          <div class="options grid-2">
+          <div class="options grid-2" role="group" aria-label="Story moment">
             {(Object.keys(moments) as Moment[]).map((m) => (
               <button
                 type="button"
@@ -539,9 +596,10 @@ export function Generator({
               placeholder={`Optional · ${examples[b.moment]}`}
             />
           </label>
-          <div class="sparks-box">
+          <details class="sparks-box">
+            <summary>Idea sparks</summary>
             <div class="row">
-              <span class="hint grow">Idea sparks</span>
+              <span class="hint grow">Choose an idea to add it to your brief.</span>
               <button
                 type="button"
                 class="link"
@@ -557,10 +615,11 @@ export function Generator({
                 </button>
               ))}
             </div>
-          </div>
+          </details>
           <label>
             World tone &amp; lens
-            <input
+            <textarea
+              rows={2}
               maxLength={800}
               value={b.tone}
               placeholder="Optional · Melancholy folk fantasy, low magic, focus on trade…"
@@ -584,8 +643,8 @@ export function Generator({
                 }}
               >
                 <option value="close">Stay close to canon</option>
-                <option value="balanced">Expand existing threads</option>
-                <option value="bold">Introduce bold new threads</option>
+                <option value="balanced">Expand threads</option>
+                <option value="bold">Bold new threads</option>
               </select>
             </label>
             <label class="grow">
@@ -602,6 +661,12 @@ export function Generator({
 
         <section class="box stack">
           <h3>What to create</h3>
+          <FolderSelect
+            label="Folder for new entries"
+            folders={data.world.folders}
+            value={b.folderId}
+            change={(folderId) => patch({ folderId })}
+          />
           <Categories
             selected={b.categories}
             pick={(c) =>
@@ -638,14 +703,12 @@ export function Generator({
                   max={100}
                   step={1}
                   value={perCatText}
+                  aria-invalid={perCatError}
                   onInput={(e) => {
                     const raw = e.currentTarget.value
                     setPerCatText(raw)
                     const n = Number(raw.trim())
                     if (Number.isInteger(n) && n >= 1 && n <= 100) patch({ perCategory: n })
-                  }}
-                  onBlur={() => {
-                    if (perCatError) setPerCatText(String(b.perCategory))
                   }}
                 />
                 <button
@@ -684,34 +747,17 @@ export function Generator({
             ) : (
               estWaves > 1 && (
                 <p class="hint">
-                  {total.toLocaleString()} entries total · woven across ~{estWaves} connected waves with live
-                  progress and duplicate protection.
+                  {total.toLocaleString()} entries total · about {estWaves} waves. Stop anytime to keep
+                  completed waves.
                 </p>
               )
             )}
           </div>
 
           <div>
-            <span class="field-label">Response length per entry (tokens)</span>
-            <div class="pills" role="group" aria-label="Target tokens per entry presets">
-              {entryLengthPresets.map((opt) => (
-                <button
-                  type="button"
-                  class="pill"
-                  aria-pressed={!entryTokError && effectiveEntryTok === opt.value}
-                  onClick={() => {
-                    setEntryTokensText(String(opt.value))
-                    patch({ entryTokens: opt.value })
-                    persistAuthor({ entryTokens: opt.value }, true)
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <div class="row two-col length-row">
+            <div class="row two-col">
               <label class="grow">
-                Target tokens (60–2,000)
+                Tokens per entry
                 <input
                   id="entry-tokens"
                   type="number"
@@ -719,6 +765,7 @@ export function Generator({
                   max={2000}
                   step={1}
                   value={entryTokensText}
+                  aria-invalid={entryTokError}
                   onInput={(e) => {
                     const raw = e.currentTarget.value
                     setEntryTokensText(raw)
@@ -727,9 +774,6 @@ export function Generator({
                       patch({ entryTokens: n })
                       persistAuthor({ entryTokens: n }, true)
                     }
-                  }}
-                  onBlur={() => {
-                    if (entryTokError) setEntryTokensText(String(b.entryTokens))
                   }}
                 />
               </label>
@@ -749,6 +793,22 @@ export function Generator({
                 </select>
               </label>
             </div>
+            <div class="pills length-presets" role="group" aria-label="Target tokens per entry presets">
+              {entryLengthPresets.map((opt) => (
+                <button
+                  type="button"
+                  class="pill"
+                  aria-pressed={!entryTokError && effectiveEntryTok === opt.value}
+                  onClick={() => {
+                    setEntryTokensText(String(opt.value))
+                    patch({ entryTokens: opt.value })
+                    persistAuthor({ entryTokens: opt.value }, true)
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             {entryTokError ? (
               <p class="warning" role="alert">
                 Target tokens per entry must be an integer from 60 to 2,000.
@@ -760,30 +820,23 @@ export function Generator({
                     ? `Keeps captured entries within ${band.max} tokens without padding brief canon facts.`
                     : `Targets ${band.min}–${band.max} tokens per entry using Lumiverse’s tokenizer, refining entries that fall outside the band.`
                   : b.lengthMode === 'ceiling'
-                    ? `Keeps each entry strictly under ${band.target} tokens, trimming any entry that exceeds the limit.`
-                    : `Encourages rich lore up to ~${band.target} tokens (roughly within ${band.max} tokens) without padding.`}
+                    ? `Trims entries that exceed ${band.target} tokens.`
+                    : 'Aim for the target without padding shorter entries.'}
               </p>
             )}
           </div>
 
           <Row
             title="Include new entries in future generation"
-            description="Turn off to keep newly generated facts out of future lore-generation context"
             checked={b.newInGeneration}
             change={(newInGeneration) => {
               patch({ newInGeneration })
               persistAuthor({ newInGeneration }, true)
             }}
           />
-          {!total && (
-            <p class="warning" role="alert">
-              Select at least one category.
-            </p>
-          )}
         </section>
 
-        <section class="box stack">
-          <h3>Story context &amp; token limits</h3>
+        <Disclosure icon="context" title="Story context" note={sources.join(' · ') || 'Optional sources off'}>
           <Row
             title="Include existing world lore"
             description={
@@ -833,225 +886,230 @@ export function Generator({
               persistAuthor({ worldBooks }, true)
             }}
           />
-          {tokenError && (
-            <p class="warning" role="alert">
-              Max output tokens must be 0 (Auto) or an integer from 256 to 65,536.
-            </p>
-          )}
-          {invalidRule && (
-            <p class="warning" role="alert">
-              Invalid or unsafe regex pattern in prompt rule: {invalidRule.find}
-            </p>
-          )}
-          <details>
-            <summary>Token &amp; context limits</summary>
-            <div class="stack limits-body">
-              <div>
-                <label for="max-tokens">Max output tokens per wave</label>
-                <div class="pills" role="group" aria-label="Max output token presets">
-                  {tokenPresets.map((opt) => (
-                    <button
-                      type="button"
-                      class="pill"
-                      aria-pressed={!tokenError && b.maxTokens === opt.value}
-                      onClick={() => {
-                        setMaxTokensText(String(opt.value))
-                        patch({ maxTokens: opt.value })
-                        persistAuthor({ maxTokens: opt.value }, true)
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+        </Disclosure>
+        <Disclosure
+          icon="tune"
+          title="Token & context limits"
+          note={
+            tokenError
+              ? 'Check max output tokens'
+              : b.maxTokens
+                ? `${b.maxTokens.toLocaleString()} output tokens per wave`
+                : 'Automatic output budget'
+          }
+        >
+          <div>
+            <label for="max-tokens">Max output tokens per wave</label>
+            <div class="pills" role="group" aria-label="Max output token presets">
+              {tokenPresets.map((opt) => (
+                <button
+                  type="button"
+                  class="pill"
+                  aria-pressed={!tokenError && b.maxTokens === opt.value}
+                  onClick={() => {
+                    setMaxTokensText(String(opt.value))
+                    patch({ maxTokens: opt.value })
+                    persistAuthor({ maxTokens: opt.value }, true)
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <input
+              id="max-tokens"
+              type="number"
+              min={0}
+              max={65536}
+              step={1}
+              value={maxTokensText}
+              aria-invalid={tokenError}
+              onInput={(e) => {
+                const raw = e.currentTarget.value
+                setMaxTokensText(raw)
+                if (raw.trim() === '') {
+                  patch({ maxTokens: 0 })
+                  persistAuthor({ maxTokens: 0 }, true)
+                  return
+                }
+                const n = Number(raw.trim())
+                if (Number.isInteger(n) && (n === 0 || (n >= 256 && n <= 65536))) {
+                  patch({ maxTokens: n })
+                  persistAuthor({ maxTokens: n }, true)
+                }
+              }}
+              onBlur={() => {
+                if (maxTokensText.trim() === '') setMaxTokensText('0')
+              }}
+            />
+            {tokenError ? (
+              <p class="warning" role="alert">
+                Use 0 (Auto) or an integer from 256 to 65,536.
+              </p>
+            ) : (
+              <p class="hint">
+                0 = Auto, based on entry length and thinking effort. Or enter 256–65,536 tokens.
+              </p>
+            )}
+          </div>
+          <div class="limits-grid">
+            {(
+              [
+                ['contextTurns', 'Recent turns (1–40)', 1, 40],
+                ['turnTokens', 'Tokens per turn', 50, 4000],
+                ['loreTokens', 'Lore budget (tokens)', 0, 32000],
+                ['cardTokens', 'Card budget (tokens)', 125, 8000],
+                ['cardExtrasTokens', 'Card extras (tokens)', 125, 8000],
+                ['worldBookTokens', 'World Books (tokens)', 0, 32000],
+              ] as const
+            ).map(([key, labelText, min, max]) => (
+              <label key={key}>
+                {labelText}
                 <input
-                  id="max-tokens"
                   type="number"
-                  min={0}
-                  max={65536}
+                  min={min}
+                  max={max}
                   step={1}
-                  value={maxTokensText}
+                  value={limitText[key]}
                   onInput={(e) => {
                     const raw = e.currentTarget.value
-                    setMaxTokensText(raw)
-                    if (raw.trim() === '') {
-                      patch({ maxTokens: 0 })
-                      persistAuthor({ maxTokens: 0 }, true)
-                      return
-                    }
+                    setLimitText((prev) => ({ ...prev, [key]: raw }))
                     const n = Number(raw.trim())
-                    if (Number.isInteger(n) && (n === 0 || (n >= 256 && n <= 65536))) {
-                      patch({ maxTokens: n })
-                      persistAuthor({ maxTokens: n }, true)
+                    if (raw.trim() !== '' && Number.isInteger(n) && n >= min && n <= max) {
+                      patch({ [key]: n } as Partial<Brief>)
+                      persistAuthor({ [key]: n } as Partial<Author>, true)
                     }
                   }}
-                  onBlur={() => {
-                    if (maxTokensText.trim() === '') setMaxTokensText('0')
+                  onBlur={(e) => {
+                    const next = clampInt(e.currentTarget.value, b[key], min, max)
+                    setLimitText((prev) => ({ ...prev, [key]: String(next) }))
+                    patch({ [key]: next } as Partial<Brief>)
+                    persistAuthor({ [key]: next } as Partial<Author>, true)
                   }}
                 />
-                <p class="hint">
-                  0 = Auto (scales with entry length and thinking effort). Custom values accept 256–65,536
-                  tokens.
-                </p>
-              </div>
-              <div class="limits-grid">
-                {(
-                  [
-                    ['contextTurns', 'Recent turns (1–40)', 1, 40],
-                    ['turnTokens', 'Tokens per turn', 50, 4000],
-                    ['loreTokens', 'Lore budget (tokens)', 0, 32000],
-                    ['cardTokens', 'Card budget (tokens)', 125, 8000],
-                    ['cardExtrasTokens', 'Card extras (tokens)', 125, 8000],
-                    ['worldBookTokens', 'World Books (tokens)', 0, 32000],
-                  ] as const
-                ).map(([key, labelText, min, max]) => (
-                  <label key={key}>
-                    {labelText}
-                    <input
-                      type="number"
-                      min={min}
-                      max={max}
-                      step={1}
-                      value={limitText[key]}
-                      onInput={(e) => {
-                        const raw = e.currentTarget.value
-                        setLimitText((prev) => ({ ...prev, [key]: raw }))
-                        const n = Number(raw.trim())
-                        if (raw.trim() !== '' && Number.isInteger(n) && n >= min && n <= max) {
-                          patch({ [key]: n } as Partial<Brief>)
-                          persistAuthor({ [key]: n } as Partial<Author>, true)
-                        }
-                      }}
-                      onBlur={(e) => {
-                        const next = clampInt(e.currentTarget.value, b[key], min, max)
-                        setLimitText((prev) => ({ ...prev, [key]: String(next) }))
-                        patch({ [key]: next } as Partial<Brief>)
-                        persistAuthor({ [key]: next } as Partial<Author>, true)
-                      }}
-                    />
-                  </label>
-                ))}
-              </div>
-            </div>
-          </details>
-          <details>
-            <summary>Customize writing preset, macros &amp; regex rules</summary>
-            <div class="stack limits-body">
-              <p class="hint">
-                Click any variable to insert it into your preset. Lumiverse macros like{' '}
-                <code>{'{{char}}'}</code> and <code>{'{{user}}'}</code> also resolve automatically. Any
-                omitted directive is appended for you.
-              </p>
-              <div class="pills" role="group" aria-label="Insert prompt variable">
-                {availableMacros.map((macro) => (
-                  <button type="button" class="pill macro-pill" onClick={() => insertMacro(macro)}>
-                    {macro}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                ref={presetAreaRef}
-                aria-label="Custom writing preset"
-                rows={7}
-                maxLength={10000}
-                value={presetDraft}
-                onInput={(e) => {
-                  const val = e.currentTarget.value
-                  const customPreset = val.trim() === preset.trim() ? '' : val
-                  setPresetDraft(val)
-                  patch({ customPreset })
-                  persistMeta({ customPreset }, true)
+              </label>
+            ))}
+          </div>
+        </Disclosure>
+        <Disclosure
+          icon="edit"
+          title="Writing preset & rules"
+          note={`${b.customPreset.trim() ? 'Custom' : 'Built-in'} preset · ${ruleSummary}`}
+        >
+          <p class="hint">
+            Click any variable to insert it into your preset. Lumiverse macros like <code>{'{{char}}'}</code>{' '}
+            and <code>{'{{user}}'}</code> also resolve automatically. Any omitted directive is appended for
+            you.
+          </p>
+          <div class="pills" role="group" aria-label="Insert prompt variable">
+            {availableMacros.map((macro) => (
+              <button type="button" class="pill macro-pill" onClick={() => insertMacro(macro)}>
+                {macro}
+              </button>
+            ))}
+          </div>
+          <textarea
+            ref={presetAreaRef}
+            aria-label="Custom writing preset"
+            rows={7}
+            maxLength={10000}
+            value={presetDraft}
+            onInput={(e) => {
+              const val = e.currentTarget.value
+              const customPreset = val.trim() === preset.trim() ? '' : val
+              setPresetDraft(val)
+              patch({ customPreset })
+              persistMeta({ customPreset }, true)
+            }}
+            onBlur={flushMeta}
+          />
+          <div class="row">
+            <span class="hint grow">
+              {b.customPreset.trim()
+                ? 'Using custom preset for this chat.'
+                : 'Using built-in living-history preset.'}
+            </span>
+            {presetDraft.trim() !== preset.trim() && (
+              <button
+                type="button"
+                class="link"
+                onClick={() => {
+                  setPresetDraft(preset)
+                  patch({ customPreset: '' })
+                  persistMeta({ customPreset: '' })
                 }}
-                onBlur={flushMeta}
-              />
-              <div class="row">
-                <span class="hint grow">
-                  {b.customPreset.trim()
-                    ? 'Using custom preset for this chat.'
-                    : 'Using built-in living-history preset.'}
-                </span>
-                {presetDraft.trim() !== preset.trim() && (
+              >
+                Reset to default
+              </button>
+            )}
+          </div>
+
+          <div class="stack rules-box">
+            <div class="row">
+              <b class="grow">Prompt find / replace rules</b>
+              <button type="button" class="link" disabled={b.presetRules.length >= 12} onClick={addRule}>
+                + Add rule
+              </button>
+            </div>
+            {b.presetRules.map((rule) => (
+              <div class="rule-row" key={rule.id}>
+                <div class="row">
+                  <input
+                    aria-label="Find pattern"
+                    aria-invalid={invalidRule === rule}
+                    maxLength={240}
+                    placeholder={rule.isRegex ? 'Regex pattern…' : 'Text or host {{macro}} to find…'}
+                    value={rule.find}
+                    onInput={(e) => updateRule(rule.id, { find: e.currentTarget.value })}
+                    onBlur={flushMeta}
+                  />
+                  <input
+                    aria-label="Replacement text"
+                    maxLength={1600}
+                    placeholder="Replace with…"
+                    value={rule.replace}
+                    onInput={(e) => updateRule(rule.id, { replace: e.currentTarget.value })}
+                    onBlur={flushMeta}
+                  />
+                </div>
+                <div class="row rule-meta">
                   <button
                     type="button"
-                    class="link"
-                    onClick={() => {
-                      setPresetDraft(preset)
-                      patch({ customPreset: '' })
-                      persistMeta({ customPreset: '' })
-                    }}
+                    class="pill"
+                    aria-pressed={rule.isRegex}
+                    onClick={() => updateRule(rule.id, { isRegex: !rule.isRegex })}
                   >
-                    Reset to default
+                    Regex
                   </button>
-                )}
-              </div>
-
-              <div class="stack rules-box">
-                <div class="row">
-                  <b class="grow">Prompt find / replace rules</b>
-                  <button type="button" class="link" disabled={b.presetRules.length >= 12} onClick={addRule}>
-                    + Add rule
+                  <button
+                    type="button"
+                    class="pill"
+                    aria-label="Enable prompt rule"
+                    aria-pressed={rule.enabled}
+                    onClick={() => updateRule(rule.id, { enabled: !rule.enabled })}
+                  >
+                    Active
                   </button>
+                  <span class="grow" />
+                  <IconButton name="trash" title="Remove rule" click={() => removeRule(rule.id)} />
                 </div>
-                {b.presetRules.map((rule) => (
-                  <div class="rule-row" key={rule.id}>
-                    <div class="row">
-                      <input
-                        aria-label="Find pattern"
-                        maxLength={240}
-                        placeholder={rule.isRegex ? 'Regex pattern…' : 'Text or host {{macro}} to find…'}
-                        value={rule.find}
-                        onInput={(e) => updateRule(rule.id, { find: e.currentTarget.value })}
-                        onBlur={flushMeta}
-                      />
-                      <input
-                        aria-label="Replacement text"
-                        maxLength={1600}
-                        placeholder="Replace with…"
-                        value={rule.replace}
-                        onInput={(e) => updateRule(rule.id, { replace: e.currentTarget.value })}
-                        onBlur={flushMeta}
-                      />
-                    </div>
-                    <div class="row rule-meta">
-                      <button
-                        type="button"
-                        class="pill"
-                        aria-pressed={rule.isRegex}
-                        onClick={() => updateRule(rule.id, { isRegex: !rule.isRegex })}
-                      >
-                        Regex
-                      </button>
-                      <button
-                        type="button"
-                        class="pill"
-                        aria-label="Enable prompt rule"
-                        aria-pressed={rule.enabled}
-                        onClick={() => updateRule(rule.id, { enabled: !rule.enabled })}
-                      >
-                        Active
-                      </button>
-                      <span class="grow" />
-                      <IconButton name="trash" title="Remove rule" click={() => removeRule(rule.id)} />
-                    </div>
-                  </div>
-                ))}
-                {invalidRule && (
-                  <p class="warning" role="alert">
-                    Invalid regex pattern: {invalidRule.find}
-                  </p>
-                )}
               </div>
-
-              <p class="prose">
-                {direction[b.moment]}
-                {'\n'}
-                {freedom[b.freedom]}
-                {'\n'}
-                {buildLengthDirective(effectiveEntryTok, b.lengthMode, b.moment)}
+            ))}
+            {invalidRule && (
+              <p class="warning" role="alert">
+                Invalid or unsafe regex pattern: {invalidRule.find}
               </p>
-            </div>
-          </details>
-        </section>
+            )}
+          </div>
+
+          <p class="prose">
+            {direction[b.moment]}
+            {'\n'}
+            {freedom[b.freedom]}
+            {'\n'}
+            {buildLengthDirective(effectiveEntryTok, b.lengthMode, b.moment)}
+          </p>
+        </Disclosure>
       </fieldset>
       <footer>
         {busy ? (
@@ -1083,22 +1141,29 @@ export function Generator({
           </div>
         ) : (
           <>
-            <p class="hint">
-              {effective ? `${effective} · ` : ''}~{effectiveEntryTok} tok/entry
-              {!tokenError && parsedTokens > 0 ? ` · ${parsedTokens.toLocaleString()} max tok` : ''}
-            </p>
-            <button
-              class="primary full"
-              disabled={
-                !connection ||
-                !effective ||
-                !total ||
-                perCatError ||
-                entryTokError ||
-                tokenError ||
-                !!invalidRule
-              }
-            >
+            {!review ? (
+              <p class="hint">
+                {b.categories.length === categories.length
+                  ? 'All categories'
+                  : b.categories.map((c) => names[c]).join(' + ')}{' '}
+                · {b.lengthMode === 'ceiling' ? 'Up to ' : '~'}
+                {effectiveEntryTok.toLocaleString()} tokens per entry
+                {estWaves > 1 ? ` · ~${estWaves} waves` : ''}
+              </p>
+            ) : !profiles && !issue ? (
+              <p class="hint" role="status">
+                Loading connections…
+              </p>
+            ) : (
+              <button
+                type="button"
+                class="link full review"
+                onClick={(e) => reviewField(e.currentTarget.form)}
+              >
+                {review} <Icon name="right" size={14} />
+              </button>
+            )}
+            <button class="primary full" disabled={!!review}>
               <Icon name="magic" /> Generate {total.toLocaleString()} {total === 1 ? 'entry' : 'entries'}
             </button>
           </>

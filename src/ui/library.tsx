@@ -1,13 +1,31 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
+import { FolderIcon, FolderSelect, FolderShelf } from './folders'
 import { Icon } from './icons'
+import { PromptPreview } from './preview'
 import { IconButton, Toggle } from './common'
 import { findBacklinks, findSegments } from '../links'
-import { categories, names, type Action, type Category, type Entry, type Snapshot } from '../world'
+import {
+  categories,
+  names,
+  type Action,
+  type Category,
+  type Entry,
+  type Folder,
+  type Snapshot,
+} from '../world'
 import { estimateTokens } from '../tokens'
 
-export type Filter = 'all' | Category
-export type StatusFilter = 'all' | 'pinned' | 'scene' | 'inGen' | 'excluded' | 'disabled'
-export type Page = 'library' | 'generator' | 'settings' | 'editor'
+type StatusFilter = 'all' | 'pinned' | 'scene' | 'inGen' | 'excluded' | 'disabled'
+export type Page = 'library' | 'generator' | 'settings' | 'editor' | 'folder'
+
+export type LibraryView = {
+  category: 'all' | Category
+  status: StatusFilter
+  query: string
+  folderId: string | null // null: all folders; empty string: unfiled
+  timeline: boolean
+}
+export const clearFilters = { category: 'all', status: 'all', query: '', folderId: null } as const
 
 type Props = {
   data: Snapshot
@@ -16,10 +34,9 @@ type Props = {
   open: (page: Page, entry?: Entry) => void
   weave: (entry: Entry) => void
   duplicate: (entry: Entry) => void
-  filter: Filter
-  pick: (value: Filter) => void
-  query: string
-  search: (q: string) => void
+  editFolder: (folder?: Folder) => void
+  view: LibraryView
+  changeView: (patch: Partial<LibraryView>) => void
   focusTarget: { id: string; seq: number } | null
   focusEntry: (id: string) => void
   clearFocus: () => void
@@ -31,17 +48,35 @@ const tips = {
   groups: 'Describe a community, faction, guild or family and what holds it together.',
 }
 const statusFilters: Array<{ id: StatusFilter; label: string }> = [
-  { id: 'all', label: 'All' },
+  { id: 'all', label: 'Any status' },
   { id: 'scene', label: 'In scene' },
   { id: 'pinned', label: 'Pinned' },
-  { id: 'inGen', label: 'In gen' },
-  { id: 'excluded', label: 'Excluded from gen' },
+  { id: 'inGen', label: 'In generation' },
+  { id: 'excluded', label: 'Not in generation' },
   { id: 'disabled', label: 'Disabled' },
 ]
 
+// Category totals reflect the other filters, not just the selected category.
+export function matchesFilters(data: Snapshot, view: LibraryView) {
+  const { status } = view
+  const q = view.query.trim().toLowerCase()
+  const sceneIds = new Set(data.preview.map((m) => m.id))
+  return (e: Entry) => {
+    if (view.folderId !== null && (e.folderId ?? '') !== view.folderId) return false
+    if (status === 'pinned' && !e.pinned) return false
+    if (status === 'scene' && !sceneIds.has(e.id)) return false
+    if (status === 'inGen' && !e.inGeneration) return false
+    if (status === 'excluded' && e.inGeneration) return false
+    if (status === 'disabled' && e.enabled) return false
+    return !q || [e.title, e.text, e.era, ...e.keywords].join(' ').toLowerCase().includes(q)
+  }
+}
+
 function Card({
   e,
+  folder,
   all,
+  timeline,
   busy,
   run,
   open,
@@ -52,16 +87,18 @@ function Card({
   clearFocus,
 }: Pick<Props, 'busy' | 'open' | 'run' | 'weave' | 'duplicate' | 'clearFocus'> & {
   e: Entry
+  folder?: Folder
   all: Entry[]
+  timeline: boolean
   focusSeq: number | null
   jump: (id: string) => void
 }) {
-  const [expanded, expand] = useState(focusSeq !== null)
+  const [showDetails, expand] = useState(false)
+  const expanded = showDetails || focusSeq !== null
   const cardRef = useRef<HTMLElement>(null)
   const readBtnRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (focusSeq !== null) {
-      expand(true)
       const reduced =
         typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       cardRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
@@ -69,6 +106,13 @@ function Card({
     }
   }, [focusSeq])
 
+  const era = !timeline && e.era
+  const folderTag = folder && (
+    <span class="folder-tag">
+      <FolderIcon color={folder.color} />
+      {folder.name}
+    </span>
+  )
   const segments = expanded ? findSegments(e, all) : null
   const backlinks = expanded ? findBacklinks(e, all) : []
 
@@ -104,7 +148,7 @@ function Card({
           click={() => run({ type: 'save', id: e.id, entry: { ...e, pinned: !e.pinned } })}
         />
         <Toggle
-          label={`Enable ${e.title}`}
+          label={`Enable ${e.title} in the chat prompt`}
           checked={e.enabled}
           disabled={busy}
           change={(enabled) => run({ type: 'save', id: e.id, entry: { ...e, enabled } })}
@@ -115,6 +159,7 @@ function Card({
           ref={readBtnRef}
           class="read"
           type="button"
+          aria-label={e.title}
           aria-expanded={expanded}
           onClick={() => {
             const next = !expanded
@@ -122,12 +167,16 @@ function Card({
             if (!next && focusSeq !== null) clearFocus()
           }}
         >
-          <span class="title">{e.title}</span>
+          <span class="row card-title">
+            <span class="title grow">{e.title}</span>
+            <Icon name="right" size={16} />
+          </span>
           {!expanded && <span class="body clipped">{e.text}</span>}
-          {!expanded && (!e.inGeneration || e.era) && (
+          {!expanded && (!e.inGeneration || era || folder) && (
             <span class="meta-line">
-              {e.era && <span class="era-chip">{e.era}</span>}
-              {!e.inGeneration && <span class="excluded-chip">Excluded from gen</span>}
+              {folderTag}
+              {era && <span class="era-chip">{era}</span>}
+              {!e.inGeneration && <span class="excluded-chip">Not in generation</span>}
             </span>
           )}
         </button>
@@ -149,13 +198,15 @@ function Card({
                 ),
               )}
             </p>
-            <div class="tags">
-              {e.era && <span class="era-chip">{e.era}</span>}
-              {e.keywords.map((word) => (
-                <span>{word}</span>
-              ))}
-              {!e.inGeneration && <span class="excluded-chip">Excluded from gen</span>}
-            </div>
+            {(folder || era || e.keywords.length > 0) && (
+              <div class="tags">
+                {folderTag}
+                {era && <span class="era-chip">{era}</span>}
+                {e.keywords.map((word) => (
+                  <span key={word}>{word}</span>
+                ))}
+              </div>
+            )}
             {backlinks.length > 0 && (
               <div class="backlinks">
                 <span class="hint">Mentioned by</span>
@@ -206,49 +257,32 @@ export function Library({
   open,
   weave,
   duplicate,
-  filter,
-  pick,
-  query,
-  search,
+  editFolder,
+  view,
+  changeView,
   focusTarget,
   focusEntry,
   clearFocus,
 }: Props) {
-  const [searching, show] = useState(!!query)
-  const searchRef = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (searching) searchRef.current?.focus()
-  }, [searching])
-  const [status, setStatus] = useState<StatusFilter>('all')
-  const [timeline, setTimeline] = useState(false)
+  const { category, status, query, folderId } = view
+  const [previewOpen, setPreviewOpen] = useState(false)
   const [bulkOpen, setBulkOpen] = useState(false)
-  const { entries, prefs } = data.world
+  const [destination, setDestination] = useState<string>()
+  const { entries, prefs, folders } = data.world
+  const byId = new Map(folders.map((f) => [f.id, f]))
   const s = data.suggestion
-  const sceneIds = new Set(data.preview.map((m) => m.id))
-
-  const categoryCounts = {
-    all: entries.length,
-    history: entries.filter((e) => e.category === 'history').length,
-    characters: entries.filter((e) => e.category === 'characters').length,
-    groups: entries.filter((e) => e.category === 'groups').length,
-  }
-
-  const matching = entries.filter((e) => {
-    if (filter !== 'all' && e.category !== filter) return false
-    if (status === 'pinned' && !e.pinned) return false
-    if (status === 'scene' && !sceneIds.has(e.id)) return false
-    if (status === 'inGen' && !e.inGeneration) return false
-    if (status === 'excluded' && e.inGeneration) return false
-    if (status === 'disabled' && e.enabled) return false
-    const q = query.toLowerCase().trim()
-    if (!q) return true
-    return [e.title, e.text, e.era, ...e.keywords].join(' ').toLowerCase().includes(q)
-  })
+  const canGroup = entries.some((e) => e.era)
+  const timeline = view.timeline && canGroup
+  const q = query.trim()
+  const filtered = folderId !== null || !!q || status !== 'all' || category !== 'all'
+  const candidates = entries.filter(matchesFilters(data, view))
+  const counts = { history: 0, characters: 0, groups: 0 }
+  for (const e of candidates) counts[e.category]++
+  const matching = category === 'all' ? candidates : candidates.filter((e) => e.category === category)
 
   function jump(id: string) {
-    pick('all')
-    setStatus('all')
-    search('')
+    if (!matching.some((e) => e.id === id)) changeView(clearFilters)
+    setPreviewOpen(false)
     focusEntry(id)
   }
 
@@ -266,8 +300,24 @@ export function Library({
     if (map.has('Untimed')) groups.push({ era: 'Untimed', items: map.get('Untimed')! })
   }
 
-  const visibleIds = matching.map((e) => e.id)
+  function cards(items: Entry[]) {
+    return (
+      <div class="cards">
+        {items.map((e) => (
+          <Card
+            key={e.id}
+            e={e}
+            all={entries}
+            folder={folderId === null && e.folderId ? byId.get(e.folderId) : undefined}
+            {...{ timeline, run, open, weave, duplicate, busy, jump, clearFocus }}
+            focusSeq={focusTarget?.id === e.id ? focusTarget.seq : null}
+          />
+        ))}
+      </div>
+    )
+  }
 
+  const visibleIds = matching.map((e) => e.id)
   return (
     <>
       <div class="actions row">
@@ -282,17 +332,16 @@ export function Library({
       </div>
       {s && (
         <aside class="suggestion row">
-          <button class="row grow" disabled={busy} onClick={() => open('generator')}>
-            <Icon name={s.kind} size={23} />
-            <span class="grow">
-              <b>{s.kind === 'skip' ? 'A shift in time?' : 'Begin a living history'}</b>
-              <span>
-                {s.kind === 'skip'
-                  ? `“${s.elapsed}” · Explore what changed.`
-                  : 'Build a past for this opening scene.'}
-              </span>
-            </span>
-          </button>
+          <Icon name={s.kind} size={17} />
+          <span class="grow">
+            {s.kind === 'skip' ? (
+              <>
+                <b>Time skip</b> · {s.elapsed}
+              </>
+            ) : (
+              'Build a past for this opening scene.'
+            )}
+          </span>
           <IconButton
             name="close"
             title="Dismiss suggestion"
@@ -301,66 +350,115 @@ export function Library({
           />
         </aside>
       )}
+      {entries.length > 0 && (
+        <>
+          <button
+            type="button"
+            class="prompt row"
+            aria-expanded={prefs.inject ? previewOpen : undefined}
+            aria-controls={previewOpen && prefs.inject ? 'prompt-preview' : undefined}
+            onClick={() => (prefs.inject ? setPreviewOpen(!previewOpen) : open('settings'))}
+            disabled={busy}
+          >
+            <span class={prefs.inject ? 'dot on' : 'dot'} />
+            <span class="grow">
+              {prefs.inject ? `Prompt on · ${data.preview.length} in scene` : 'Prompt paused'}
+            </span>
+            <Icon name={prefs.inject ? 'eye' : 'tune'} size={16} />
+            {prefs.inject ? (previewOpen ? 'Hide preview' : 'Preview') : 'Settings'}
+          </button>
+          {previewOpen && prefs.inject && <PromptPreview data={data} jump={jump} />}
+        </>
+      )}
       <div class="row library-head">
         <h2 class="grow">
-          World entries <span class="count">{entries.length}</span>
+          {filtered ? 'Results' : 'World entries'}{' '}
+          <span class="count" aria-live="polite">
+            {filtered ? `${matching.length} of ${entries.length}` : entries.length}
+          </span>
         </h2>
         <div class="row head-tools">
-          <IconButton
-            name="timeline"
-            title={timeline ? 'Switch to list view' : 'Group by era timeline'}
-            active={timeline}
-            click={() => setTimeline(!timeline)}
-          />
-          <IconButton
-            name="bulk"
-            title={bulkOpen ? 'Close bulk actions' : 'Bulk actions'}
-            active={bulkOpen}
-            disabled={!entries.length}
-            click={() => setBulkOpen(!bulkOpen)}
-          />
-          <IconButton
-            name="search"
-            title={searching ? 'Close search' : 'Search entries'}
-            active={searching}
-            click={() => {
-              search('')
-              show(!searching)
-            }}
-          />
-        </div>
-      </div>
-      {searching && (
-        <input
-          aria-label="Search lore"
-          type="search"
-          placeholder="Search titles, lore, eras or keywords…"
-          value={query}
-          ref={searchRef}
-          onInput={(e) => search(e.currentTarget.value)}
-        />
-      )}
-      <nav aria-label="Filter by category">
-        {(['all', ...categories] as const).map((c) => (
-          <button class={c} aria-pressed={filter === c} onClick={() => pick(c)}>
-            <span>{c === 'all' ? 'All' : names[c]}</span>
-            {categoryCounts[c] > 0 && <span class="tab-count">{categoryCounts[c]}</span>}
-          </button>
-        ))}
-      </nav>
-      {entries.length > 0 && (
-        <div class="status-pills" role="group" aria-label="Filter by status">
-          {statusFilters.map((sf) => (
+          {filtered && (
             <button
               type="button"
-              class="pill"
-              aria-pressed={status === sf.id}
-              onClick={() => setStatus(sf.id)}
+              class="link"
+              aria-label="Clear filters"
+              onClick={() => changeView(clearFilters)}
             >
-              {sf.label}
+              Clear
             </button>
-          ))}
+          )}
+          <IconButton name="newFolder" title="New folder" disabled={busy} click={() => editFolder()} />
+          {canGroup && (
+            <IconButton
+              name="timeline"
+              title={timeline ? 'Switch to list view' : 'Group by era timeline'}
+              active={timeline}
+              click={() => changeView({ timeline: !timeline })}
+            />
+          )}
+          {entries.length > 0 && (
+            <IconButton
+              name="bulk"
+              title={bulkOpen ? 'Close bulk actions' : 'Bulk actions'}
+              active={bulkOpen}
+              disabled={!matching.length && !bulkOpen}
+              click={() => setBulkOpen(!bulkOpen)}
+            />
+          )}
         </div>
+      </div>
+      {folders.length > 0 && (
+        <FolderShelf
+          folders={folders}
+          entries={entries}
+          folderId={folderId}
+          busy={busy}
+          editFolder={editFolder}
+          select={(folderId) => changeView({ folderId })}
+        />
+      )}
+      {entries.length > 0 && (
+        <>
+          <div class="row filters">
+            <div class="search grow">
+              <Icon name="search" size={16} />
+              <input
+                aria-label="Search lore"
+                type="search"
+                placeholder="Search"
+                title="Search titles, lore, eras or keywords"
+                value={query}
+                onInput={(e) => changeView({ query: e.currentTarget.value })}
+              />
+            </div>
+            <select
+              aria-label="Filter by status"
+              class={status === 'all' ? '' : 'active'}
+              value={status}
+              onChange={(e) => changeView({ status: e.currentTarget.value as StatusFilter })}
+            >
+              {statusFilters.map((sf) => (
+                <option value={sf.id} key={sf.id}>
+                  {sf.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <nav aria-label="Filter by category">
+            {(['all', ...categories] as const).map((c) => (
+              <button
+                key={c}
+                class={c}
+                aria-pressed={category === c}
+                onClick={() => changeView({ category: c })}
+              >
+                <span>{c === 'all' ? 'All' : names[c]}</span>
+                {c !== 'all' && <span class="tab-count">{counts[c]}</span>}
+              </button>
+            ))}
+          </nav>
+        </>
       )}
       {bulkOpen && matching.length > 0 && (
         <aside class="bulk-bar">
@@ -397,18 +495,28 @@ export function Library({
           >
             Exclude from gen
           </button>
+          {folders.length > 0 && (
+            <div class="row bulk-move">
+              <FolderSelect
+                label="Move visible entries to"
+                folders={folders}
+                value={destination}
+                change={setDestination}
+              />
+              <button
+                type="button"
+                class="secondary"
+                disabled={busy || matching.every((e) => e.folderId === destination)}
+                onClick={() =>
+                  run({ type: 'bulk', ids: visibleIds, patch: { folderId: destination ?? null } })
+                }
+              >
+                Move {matching.length}
+              </button>
+            </div>
+          )}
         </aside>
       )}
-      <button class="prompt row" onClick={() => open('settings')} disabled={busy}>
-        <span class={prefs.inject ? 'dot on' : 'dot'} />
-        <span class="grow">
-          {prefs.inject
-            ? `Prompt on · ${data.preview.length} ${data.preview.length === 1 ? 'entry' : 'entries'} in this scene`
-            : 'Prompt paused'}
-        </span>
-        <Icon name="eye" size={16} />
-        Preview
-      </button>
       {timeline ? (
         <div class="stack">
           {groups.map((g) => (
@@ -418,68 +526,36 @@ export function Library({
                 <span>{g.era}</span>
                 <span class="count">{g.items.length}</span>
               </h3>
-              <div class="cards">
-                {g.items.map((e) => (
-                  <Card
-                    key={e.id}
-                    e={e}
-                    all={entries}
-                    run={run}
-                    open={open}
-                    weave={weave}
-                    duplicate={duplicate}
-                    busy={busy}
-                    focusSeq={focusTarget?.id === e.id ? focusTarget.seq : null}
-                    jump={jump}
-                    clearFocus={clearFocus}
-                  />
-                ))}
-              </div>
+              {cards(g.items)}
             </section>
           ))}
         </div>
       ) : (
-        <div class="cards">
-          {matching.map((e) => (
-            <Card
-              key={e.id}
-              e={e}
-              all={entries}
-              run={run}
-              open={open}
-              weave={weave}
-              duplicate={duplicate}
-              busy={busy}
-              focusSeq={focusTarget?.id === e.id ? focusTarget.seq : null}
-              jump={jump}
-              clearFocus={clearFocus}
-            />
-          ))}
-        </div>
+        cards(matching)
       )}
       {!matching.length && (
         <section class="empty">
-          <Icon name={filter === 'all' ? 'all' : filter} size={32} />
+          <Icon name={category} size={32} />
           <h3>
-            {query || status !== 'all'
+            {q || status !== 'all'
               ? 'No matching entries'
-              : filter === 'all'
-                ? 'Your first page is blank'
-                : `No ${names[filter].toLowerCase()} yet`}
+              : folderId !== null && category === 'all'
+                ? folderId
+                  ? 'This folder is empty'
+                  : 'No unfiled entries'
+                : category === 'all'
+                  ? 'Your first page is blank'
+                  : `No ${names[category].toLowerCase()} yet`}
           </h3>
-          <p>{query || status !== 'all' ? 'Try another keyword, status or category.' : tips[filter]}</p>
-          {(query || status !== 'all') && (
-            <button
-              class="link"
-              onClick={() => {
-                search('')
-                setStatus('all')
-                pick('all')
-              }}
-            >
-              Clear filters
-            </button>
-          )}
+          <p>
+            {status === 'scene' && !prefs.inject
+              ? 'Resume prompt injection in settings to see matches in this scene.'
+              : q || status !== 'all'
+                ? 'Try another keyword, status or category.'
+                : folderId && category === 'all'
+                  ? 'Add an entry here, or choose All folders and move entries with Bulk actions.'
+                  : tips[category]}
+          </p>
         </section>
       )}
     </>

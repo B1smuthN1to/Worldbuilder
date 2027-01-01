@@ -1,7 +1,8 @@
 import { useState } from 'preact/hooks'
-import type { Category, Draft, Entry } from '../world'
+import type { Category, Draft, Entry, Folder } from '../world'
 import { estimateTokens } from '../tokens'
 import { Categories, Row } from './common'
+import { FolderSelect } from './folders'
 import { Icon } from './icons'
 
 const placeholders = {
@@ -17,6 +18,8 @@ const prompts = {
 export function Editor({
   entry,
   initial,
+  folders,
+  defaultFolder,
   category,
   save,
   remove,
@@ -24,6 +27,8 @@ export function Editor({
 }: {
   entry?: Entry
   initial?: Draft
+  folders: Folder[]
+  defaultFolder?: string
   category: Category
   save: (entry: Draft) => void
   remove: () => void
@@ -31,6 +36,7 @@ export function Editor({
 }) {
   const source = entry ?? initial
   const [c, pick] = useState(source?.category ?? category)
+  const [folderId, setFolder] = useState(source ? source.folderId : defaultFolder)
   const [title, setTitle] = useState(source?.title ?? '')
   const [text, setText] = useState(source?.text ?? '')
   const [words, setWords] = useState(source?.keywords.join(', ') ?? '')
@@ -46,6 +52,7 @@ export function Editor({
         if (!busy)
           save({
             category: c,
+            folderId,
             title,
             text,
             keywords: words
@@ -96,6 +103,7 @@ export function Editor({
           </label>
           <p class="hint">Separate names, aliases or places with commas. Titles also match automatically.</p>
         </div>
+        <FolderSelect folders={folders} value={folderId} change={setFolder} />
         <label>
           Era or chapter
           <input

@@ -6,15 +6,17 @@ import type {
   Command,
   Draft,
   Entry,
+  Folder,
   PresetRule,
   ProgressMessage,
   Result,
   Snapshot,
 } from '../world'
 import { IconButton } from './common'
-import { Library, type Filter, type Page } from './library'
+import { Library, clearFilters, matchesFilters, type LibraryView, type Page } from './library'
 import { Icon } from './icons'
 import { Generator, type Connection } from './generator'
+import { FolderEditor } from './folders'
 import { Editor } from './editor'
 import { Settings, type ThemeMode } from './settings'
 
@@ -47,13 +49,14 @@ export function App({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState<Notice>()
   const [page, setPage] = useState<Page>('library')
+  const [folder, setFolder] = useState<Folder>()
   const [editing, edit] = useState<Entry>()
   const [initialDraft, setInitialDraft] = useState<Draft>()
   const [seed, setSeed] = useState<Entry>()
   const [focusTarget, setFocusTarget] = useState<{ id: string; seq: number } | null>(null)
-  const [filter, pick] = useState<Filter>('all')
-  const [query, search] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [view, setView] = useState<LibraryView>({ ...clearFilters, timeline: false })
+  const [pending, setPending] = useState<Action['type']>()
+  const busy = !!pending
   const [progress, setProgress] = useState<ProgressMessage | null>(null)
   const [reload, reset] = useState(0)
   const main = useRef<HTMLElement>(null)
@@ -84,6 +87,11 @@ export function App({
   }, [error])
   function show(s: Snapshot) {
     setData(s)
+    const missing =
+      view.folderId !== null &&
+      (!s.world.folders.length || (view.folderId && !s.world.folders.some((f) => f.id === view.folderId)))
+    if (!s.world.entries.length) changeView({ ...clearFilters, folderId: missing ? null : view.folderId })
+    else if (missing) changeView({ folderId: null })
     indicate(s.suggestion)
   }
   useEffect(() => {
@@ -105,6 +113,11 @@ export function App({
       })
   }, [sequence, reload])
 
+  function changeView(patch: Partial<LibraryView>) {
+    setView((previous) => ({ ...previous, ...patch }))
+    setFocusTarget(null)
+  }
+
   function open(next: Page, entry?: Entry) {
     setPage(next)
     edit(entry)
@@ -125,6 +138,7 @@ export function App({
   function duplicate(entry: Entry) {
     setInitialDraft({
       category: entry.category,
+      folderId: entry.folderId,
       title: `${entry.title} (copy)`.slice(0, 120),
       text: entry.text,
       keywords: [...entry.keywords],
@@ -142,7 +156,7 @@ export function App({
   async function run(action: Action) {
     if (busy || !chat || !data) return
     ticket.current++
-    setBusy(true)
+    setPending(action.type)
     setError('')
     setNotice(undefined)
     try {
@@ -159,16 +173,32 @@ export function App({
       if (!alive.current || !('snapshot' in result)) return
       const next = result.snapshot
       show(next)
+      // Keep the current view unless the new title or settings would hide the result.
+      if (action.type === 'reroll' || (action.type === 'save' && page === 'editor')) {
+        const entry = action.id ? next.world.entries.find((e) => e.id === action.id) : next.world.entries[0]
+        if (entry) {
+          setView((current) => {
+            const category = current.category === 'all' ? 'all' : entry.category
+            const folderId = current.folderId === null ? null : (entry.folderId ?? '')
+            const visible = matchesFilters(next, { ...current, folderId })(entry)
+            return { ...current, ...(!visible && clearFilters), category, folderId }
+          })
+        }
+      }
       if (action.type === 'generate' || action.type === 'import') {
         const count = next.world.entries.length - data.world.entries.length
         open('library')
-        pick('all')
-        search('')
+        changeView({
+          ...clearFilters,
+          folderId: action.type === 'generate' ? (action.brief.folderId ?? null) : null,
+        })
         const partial = 'partial' in result ? result.partial : undefined
         setNotice({
           message: partial
             ? `Saved ${partial.completed} of ${partial.total} entries (${partial.reason === 'stopped' ? 'stopped early' : partial.reason}).`
-            : `${count} ${count === 1 ? 'entry' : 'entries'} added.`,
+            : count
+              ? `${count} ${count === 1 ? 'entry' : 'entries'} added.`
+              : 'Folders imported.',
           batch: action.type === 'generate' ? next.world.entries[0]?.batch : undefined,
         })
       } else if (action.type === 'reroll') {
@@ -180,19 +210,22 @@ export function App({
       } else if (action.type === 'restore') {
         setNotice({ message: 'Previous entry restored.' })
       } else if (action.type === 'bulk') {
+        if (action.patch.folderId !== undefined && view.folderId !== null)
+          changeView({ folderId: action.patch.folderId ?? '' })
         setNotice({
           message: `Updated ${action.ids.length} ${action.ids.length === 1 ? 'entry' : 'entries'}.`,
         })
+      } else if (page === 'folder') {
+        open('library')
+        if (action.type === 'saveFolder' && !action.id) changeView({ folderId: null })
       } else if (page === 'editor') {
         open('library')
-        search('')
-        if (action.type === 'save' && filter !== 'all') pick(action.entry.category)
       }
     } catch (e) {
       if (alive.current) setError((e as Error).message)
     } finally {
       if (alive.current) {
-        setBusy(false)
+        setPending(undefined)
         setProgress(null)
         if (refreshAfterWrite.current) {
           refreshAfterWrite.current = false
@@ -243,14 +276,11 @@ export function App({
   }): Promise<BookResult | undefined> {
     if (busy || !chat || !data) return undefined
     ticket.current++
-    setBusy(true)
+    const action = { type: 'exportBook', ...options } as const
+    setPending(action.type)
     setError('')
     try {
-      const result = await send(chat, {
-        type: 'exportBook',
-        ...options,
-        revision: data.world.revision,
-      })
+      const result = await send(chat, { ...action, revision: data.world.revision })
       if (!alive.current || !('book' in result)) return undefined
       if (result.refreshed) show(result.refreshed)
       return result.book
@@ -259,7 +289,7 @@ export function App({
       return undefined
     } finally {
       if (alive.current) {
-        setBusy(false)
+        setPending(undefined)
         setProgress(null)
         if (refreshAfterWrite.current) {
           refreshAfterWrite.current = false
@@ -305,15 +335,19 @@ export function App({
         <header class="bar row">
           <IconButton name="back" title="Back to world" disabled={busy} click={() => open('library')} />
           <h2 tabIndex={-1} ref={title}>
-            {page === 'editor'
-              ? editing
-                ? 'Edit entry'
-                : initialDraft
-                  ? 'Duplicate entry'
-                  : 'Add entry'
-              : page === 'settings'
-                ? 'Prompt & settings'
-                : 'Generate lore'}
+            {page === 'folder'
+              ? folder
+                ? 'Edit folder'
+                : 'New folder'
+              : page === 'editor'
+                ? editing
+                  ? 'Edit entry'
+                  : initialDraft
+                    ? 'Duplicate entry'
+                    : 'Add entry'
+                : page === 'settings'
+                  ? 'Prompt & settings'
+                  : 'Generate lore'}
           </h2>
         </header>
       )}
@@ -335,6 +369,15 @@ export function App({
           </aside>
         )}
         {data?.warning && <p class="warning">{data.warning}</p>}
+        {pending === 'reroll' && chat && (
+          <aside class="row notice" role="status">
+            <Icon name="refresh" />
+            <b class="grow">Rerolling entry…</b>
+            <button type="button" class="link" onClick={() => cancel(chat)}>
+              Stop
+            </button>
+          </aside>
+        )}
         {notice && (
           <aside class="row notice" role="status">
             <Icon name="check" />
@@ -369,20 +412,26 @@ export function App({
               open,
               weave,
               duplicate,
-              filter,
-              pick,
-              query,
-              search,
+              editFolder: (target?: Folder) => {
+                setFolder(target)
+                open('folder')
+              },
+              view,
+              changeView,
               focusTarget,
               focusEntry: (id: string) => setFocusTarget((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 })),
               clearFocus: () => setFocusTarget(null),
             }}
           />
+        ) : page === 'folder' ? (
+          <FolderEditor folder={folder} folders={data.world.folders} busy={busy} run={run} />
         ) : page === 'editor' ? (
           <Editor
             entry={editing}
+            folders={data.world.folders}
+            defaultFolder={view.folderId || undefined}
             initial={initialDraft}
-            category={filter === 'all' ? 'history' : filter}
+            category={view.category === 'all' ? 'history' : view.category}
             busy={busy}
             save={(entry) => run({ type: 'save', entry, id: editing?.id })}
             remove={() => editing && run({ type: 'delete', id: editing.id })}
@@ -392,6 +441,8 @@ export function App({
         ) : (
           <Generator
             {...{ data, seed, busy, progress, connections }}
+            category={seed || view.category === 'all' ? undefined : view.category}
+            defaultFolder={view.folderId || undefined}
             clearSeed={() => setSeed(undefined)}
             generate={(brief) => run({ type: 'generate', brief })}
             cancel={() => cancel(chat)}

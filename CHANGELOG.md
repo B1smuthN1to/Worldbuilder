@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 2.3.0
+- **Color-coded folders in World entries:** Organize entries across categories using per-chat folders with customizable names and colors (8 preset swatches plus a custom color picker). Filter the library by folder or **Unfiled**, assign folders when creating, editing, or generating entries, move filtered entries in bulk via **Bulk actions**, and safely delete folders without removing any lore. Folders and colors are also preserved in JSON backups.
+- **Streamlined library & inline prompt preview:** Replaced the multi-pill status row with a compact status dropdown, kept search always visible, preserved filters and timeline state across Back navigation, and moved **Prompt preview** inline inside the library with clickable jumps to matching entries.
+- **Compact generator & clearer controls:** Collapsed saved model settings, story context, token budgets, and writing presets into expandable summaries so the story brief sits closer to the top; added clickable validation links to jump straight to invalid fields; added progress feedback with a **Stop** button while rerolling entries; and compacted large prompt previews in settings.
+
 ## Version 2.2.0
 - **Tapestry-scale generation (1–100 entries per category):** Raised the batch limit from 3 to **100 per category** (up to 300 entries total). Large tapestries automatically run in balanced, interwoven waves with live progress bars, cross-wave duplicate prevention, incremental wave saving (so clicking **Stop** preserves completed waves), and one-click **Undo batch**.
 - **Adjustable response length & token enforcement:** Replaced the short-entry cap with configurable **Response length per entry** (`60–2,000` tokens, with *Compact*, *Rich*, *Chronicle*, and *Deep* presets) and three enforcement modes: **Up to / around target**, **Enforce target band** (using Lumiverse’s native tokenizer with automatic refinement for outliers), and **Hard ceiling**.
